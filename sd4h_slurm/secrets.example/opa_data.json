@@ -1,6 +1,7 @@
+// example (made up; lines starting with // are dropped by the Slurm job): {"admin_groups": ["c3g-cbioportal-admins"], "study_groups": {"example_study_id": ["cbioportal-example-group"]}}
 {
-  "admin_groups": ["<COmanage group of the C3G admins, exactly as in the token>"],
+  "admin_groups": [],
   "study_groups": {
-    "<cancer_study_identifier>": ["<COmanage group of the project, exactly as in the token>"]
+    "<cancer_study_identifier>": ["<COmanage group, exactly as in the token>"]
   }
 }

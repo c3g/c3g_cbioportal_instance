@@ -61,6 +61,7 @@ OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-$(value_of "${SECRETS_DIR}/oidc_client_id")}
 OIDC_SECRET_FILE=${SECRETS_DIR}/oidc_client_secret
 OIDC_CLIENT_SECRET_VALUE=$(value_of "${OIDC_SECRET_FILE}")    # never exported, never printed
 OPA_DATA=${OPA_DATA:-${SECRETS_DIR}/opa_data.json}            # {"admin_groups": [...], "study_groups": {"<study_id>": [...]}}
+                                                              # lines starting with // are comments (dropped before OPA reads it)
 OPA_IMAGE=${OPA_IMAGE:-docker.io/openpolicyagent/opa:1.4.2}   # = deploy/c3g-cbioportal-opa.service / run.sh
 OPA_HOST_PORT=${OPA_HOST_PORT:-28181}                         # OPA, on 127.0.0.1 of the node (VM: 8181)
 CBIO_AUTH=${CBIO_AUTH:-auto}                                  # auto = oauth2 when issuer + client id + secret are found | oauth2 | false
@@ -118,7 +119,8 @@ case "${CBIO_AUTH}" in
        Copy sd4h_slurm/secrets.example/opa_data.json there and put your study ids + COmanage groups in it"
     python3 -I - "${OPA_DATA}" <<'EOF' || die "${OPA_DATA} is not a valid OPA data.json (see above)"
 import json, sys
-d = json.load(open(sys.argv[1]))
+## lines starting with // are comments: JSON has none, so they are dropped here and before OPA gets the file
+d = json.loads("".join(l for l in open(sys.argv[1], encoding="utf-8") if not l.lstrip().startswith("//")))
 assert isinstance(d, dict) and "c3g_cbioportal" not in d, "no outer 'c3g_cbioportal' key (OPA adds it from the folder name)"
 assert isinstance(d.get("admin_groups"), list) and all(isinstance(g, str) for g in d["admin_groups"]), "admin_groups must be a list of strings"
 sg = d.get("study_groups")
@@ -256,7 +258,7 @@ if [ "${CBIO_AUTH}" == "oauth2" ]; then
   ## = the VM's OPA bundle layout: <root>/c3g_cbioportal/{authz.rego,data.json} -> data.c3g_cbioportal
   mkdir -p -m 700 "${OPA_POLICY}/c3g_cbioportal"
   install -m 644 "${REPO_DIR}/opa/c3g_cbioportal/authz.rego" "${OPA_POLICY}/c3g_cbioportal/authz.rego"
-  install -m 600 "${OPA_DATA}" "${OPA_POLICY}/c3g_cbioportal/data.json"
+  ( umask 077; grep -vE '^[[:space:]]*//' "${OPA_DATA}" > "${OPA_POLICY}/c3g_cbioportal/data.json" )   # drop // comment lines
   podman pull -q "${OPA_IMAGE}" >/dev/null || die "podman pull ${OPA_IMAGE} failed"
   ## = run.sh step 1 / deploy/c3g-cbioportal-opa.service. Changed lines are marked "## SLURM:"
   podman run \
@@ -395,7 +397,7 @@ log "6/6 Serving on ${NODE}: 127.0.0.1:${HOST_PORT} (portal), 127.0.0.1:${REPORT
    podman exec ${CTR} /app/entrypoint.sh studies | snapshots | healthcheck     (studies: C3G_OPA_DENY = hidden)
    What OPA allows:  curl -s -X POST http://127.0.0.1:${OPA_HOST_PORT}/v1/data/c3g_cbioportal/authz/study_access
    Change which groups see which study (as editing data.json in c3g-opa-policies; OPA reloads the file by itself):
-     install -m 600 ${OPA_DATA} ${OPA_POLICY}/c3g_cbioportal/data.json && podman exec ${CTR} /app/entrypoint.sh sync-access
+     grep -vE '^[[:space:]]*//' ${OPA_DATA} > ${OPA_POLICY}/c3g_cbioportal/data.json && podman exec ${CTR} /app/entrypoint.sh sync-access
    Groups not coming through in the token (= you see no study):  podman exec ${CTR} grep -i 'client roles' /data/logs/cbioportal.log
  Stop cleanly:  scancel --signal=TERM --batch ${SLURM_JOB_ID:-<jobid>}   (plain scancel kills after 30 s)"
 
