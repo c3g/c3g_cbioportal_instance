@@ -8,9 +8,9 @@
 #SBATCH --output=job_outs/cbio_sd4h_test_%j.o
 ################################################################################
 ### c3g_cbioportal_instance - SD4H Slurm test (branch sd4h_test): Build VM + Host VM in ONE Slurm job on Cardinal
-### As close as possible to the VMs: same image, same podman (rootless), same deploy/c3g-cbioportal-build.sh,
-### same `podman run` flags as run.sh / deploy/c3g-cbioportal.service, same shared layout (studies/ reports/
-### manifests/ snapshots/), ClickHouse on local disk only.
+### As close as possible to the VM (one VM, two pods on main): same image, same podman (rootless), the same
+### `podman run` flags as deploy/c3g-cbioportal-check.sh / -build.sh (builder) and run.sh / deploy/c3g-cbioportal.service
+### (host), same drop-folder layout (studies/ reports/ snapshots/), ClickHouse on local disk only.
 ###
 ###   1/6 podman setup   rootless podman 5.7.1 (module), storage + runtime on the node's local disk ($SLURM_TMPDIR)
 ###   2/6 image          IMAGE_SOURCE=archive (default): podman load the newest <TEST_DIR>/image/*_amd64.tar made by
@@ -18,9 +18,13 @@
 ###                      range) | pull: IMAGE from ghcr.io (needs podman login)
 ###   3/6 OPA            (login ON only) podman run c3g-cbioportal-opa (= run.sh step 1) on a LOCAL copy of the policy:
 ###                      repo opa/c3g_cbioportal/authz.rego + OPA_DATA (test data.json: study -> COmanage groups);
-###                      checks it lists every study of the manifest (an unlisted study is hidden on the host)
-###   4/6 Build VM       deploy/c3g-cbioportal-build.sh <manifest> -> <SHARED>/snapshots/<id>/ (skipped if CBIO_DB_SNAPSHOT set)
-###   5/6 Host VM        podman run c3g-cbioportal (= run.sh step 2, CBIO_AUTHZ=opa), serves the snapshot; waits for "All services up"
+###                      checks it lists every study in <SHARED>/studies/ (an unlisted study is hidden on the host)
+###   4/6 Builder        `check` (every folder of studies/ vs snapshots/CURRENT -> plan; full when there is no CURRENT
+###                      or FULL=true) then `build` (+ PCGR / ORANGE report tabs, config/report_types.tsv)
+###                      -> <SHARED>/snapshots/<id>/ (skipped if CBIO_DB_SNAPSHOT set). Same container runs as
+###                      check.sh / build.sh, but no builder pod / caps (rootless cgroupfs), no y/N question, no promote
+###   5/6 Host           podman run c3g-cbioportal (= run.sh, CBIO_AUTHZ=opa), serves the snapshot PINNED by id
+###                      (CBIO_DB_SNAPSHOT=<id>, CURRENT not followed); waits for "All services up"
 ###   6/6 serve          stays up until the job ends / scancel; healthcheck every 5 min; logs copied to <SHARED>/test_logs/
 ###
 ### Differences from the VMs (all forced by the Slurm node, everything else is the same):
@@ -47,9 +51,9 @@
 ################################################################################
 
 ## CHANGE HERE ##
-MANIFEST=${1:-}                                               # manifest name in <SHARED>/manifests/ (build step)
+FULL=${FULL:-false}                                           # true = full rebuild even when studies/ match CURRENT (= check.sh FULL)
 TEST_DIR=${TEST_DIR:?set TEST_DIR=/Path/to/YOUR/test_dir (throwaway test area on /project; sbatch passes it)}  ## CHANGE HERE ##
-SHARED=${SHARED:-${TEST_DIR}/shared}                          # = the VMs' shared storage (studies/ reports/ manifests/ snapshots/)
+SHARED=${SHARED:-${TEST_DIR}/shared}                          # = the VM's data drop folder (studies/ reports/ snapshots/)
 SECRETS_DIR=${SECRETS_DIR:-${TEST_DIR}/secrets}               # chmod 700. Temporary place for the test secrets:
                                                               #   oidc_client_secret  (600) the COmanage client secret
                                                               #   opa_data.json       (600) test copy of c3g_cbioportal/data.json: study -> COmanage groups
@@ -70,7 +74,7 @@ IMAGE_SOURCE=${IMAGE_SOURCE:-archive}                         # archive | build 
 IMAGE_ARCHIVE=${IMAGE_ARCHIVE:-}                              # archive: the .tar; empty = newest ${TEST_DIR}/image/*_amd64.tar
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}    # pull only: image to pull (same tag on Build and Host, as on the VMs)
 HOST_PORT=${HOST_PORT:-28080}                                 # portal, on 127.0.0.1 of the node (VM: 8080)
-REPORTS_HOST_PORT=${REPORTS_HOST_PORT:-28090}                 # PCGR report server (VM: 8090)
+REPORTS_HOST_PORT=${REPORTS_HOST_PORT:-28090}                 # report server, PCGR / ORANGE (VM: 8090)
 READY_TIMEOUT_MIN=${READY_TIMEOUT_MIN:-30}                    # host start (copy snapshot, migration, webapp)
 HEALTH_SECS=${HEALTH_SECS:-300}
 REGISTRY_AUTH_FILE=${REGISTRY_AUTH_FILE:-${HOME}/.config/containers/auth.json}   # `podman login ghcr.io` (How to run)
@@ -94,13 +98,9 @@ log() { echo -e "\n ${DIVIDER} \n $* \n\n"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 [ -f "${REPO_DIR}/deploy/c3g-cbioportal-build.sh" ] || die "REPO_DIR=${REPO_DIR} is not the repo checkout (sbatch from its root)"
-for d in studies reports manifests snapshots; do
-  [ -d "${SHARED}/${d}" ] || die "${SHARED}/${d} not found (mkdir -p ${SHARED}/{studies,reports,manifests,snapshots})"
+for d in studies reports snapshots; do
+  [ -d "${SHARED}/${d}" ] || die "${SHARED}/${d} not found (mkdir -p ${SHARED}/{studies,reports,snapshots})"
 done
-if [ -z "${CBIO_DB_SNAPSHOT}" ]; then
-  [ -n "${MANIFEST}" ] || die "give a manifest (sbatch ... <manifest>) or CBIO_DB_SNAPSHOT=<id> to serve an existing snapshot"
-  [ -s "${SHARED}/manifests/${MANIFEST}" ] || die "${SHARED}/manifests/${MANIFEST} not found or empty"
-fi
 [ -d "${JOB_TMP}" ] || mkdir -p "${JOB_TMP}" || die "no node-local disk at ${JOB_TMP}"
 
 ## Login: on when the OIDC settings are there. Secrets must be private (no group / other permission bits)
@@ -282,10 +282,11 @@ if [ "${CBIO_AUTH}" == "oauth2" ]; then
   curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' -d '{"input": {"action": "sync"}}' \
     -o "${WORK}/opa_study_access.json" "http://127.0.0.1:${OPA_HOST_PORT}/v1/data/c3g_cbioportal/authz/study_access" \
     || die "OPA answers but study_access failed (policy not loaded? podman logs ${OPA_CTR})"
-  ## the study ids the host will serve: from the manifest, or the existing snapshot's BUILD_INFO.json
-  python3 -I - "${WORK}/opa_study_access.json" "${SHARED}" "${MANIFEST}" "${CBIO_DB_SNAPSHOT}" <<'EOF' || die "OPA check failed (see above)"
+  ## the study ids the host will serve: every folder of studies/ (= the cohorts the build check sees),
+  ## or the existing snapshot's BUILD_INFO.json
+  python3 -I - "${WORK}/opa_study_access.json" "${SHARED}" "${CBIO_DB_SNAPSHOT}" <<'EOF' || die "OPA check failed (see above)"
 import json, os, re, sys
-res_file, shared, manifest, snap = sys.argv[1:5]
+res_file, shared, snap = sys.argv[1:4]
 res = json.load(open(res_file)).get("result")
 if not isinstance(res, dict):
     sys.exit("OPA gave no 'result': wrong policy path or the policy did not load")
@@ -294,11 +295,15 @@ if snap:
     info = json.load(open(os.path.join(shared, "snapshots", snap, "BUILD_INFO.json")))
     ids = [s["study_id"] for s in info.get("studies", []) if "study_id" in s]
 else:
-    for line in open(os.path.join(shared, "manifests", manifest)):
-        f = line.strip()
-        if not f or f.startswith("#"):
+    sdir = os.path.join(shared, "studies")
+    for f in sorted(os.listdir(sdir)):
+        if f.startswith(".") or not os.path.isdir(os.path.join(sdir, f)):
             continue
-        m = re.search(r"^cancer_study_identifier:\s*(\S+)", open(os.path.join(shared, "studies", f, "meta_study.txt")).read(), re.M)
+        p = os.path.join(sdir, f, "meta_study.txt")
+        if not os.path.isfile(p):
+            print(f"WARNING: studies/{f} has no meta_study.txt")
+            continue
+        m = re.search(r"^cancer_study_identifier:\s*(\S+)", open(p).read(), re.M)
         ids.append(m.group(1) if m else f"<no id in {f}>")
 print("OPA study_access (what the host writes into cancer_study.groups):")
 for sid in ids:
@@ -317,13 +322,58 @@ fi
 ################################################################################
 if [ -z "${CBIO_DB_SNAPSHOT}" ]; then
   CBIO_DB_SNAPSHOT=$(date '+%Y%m%d-%H%M%S')
-  log "4/6 Build VM: snapshot ${CBIO_DB_SNAPSHOT} from manifests/${MANIFEST} (deploy/c3g-cbioportal-build.sh, unchanged flow)"
-  SHARED="${SHARED}" SCRATCH_ROOT="${SCRATCH_ROOT}" IMAGE="${IMAGE}" SNAPSHOT_ID="${CBIO_DB_SNAPSHOT}" \
-    MEMORY="" PODMAN_EXTRA_OPTS="${PODMAN_EXTRA_OPTS}" CBIO_REPORTS_URL="${CBIO_REPORTS_URL}" \
-    bash "${REPO_DIR}/deploy/c3g-cbioportal-build.sh" "${MANIFEST}" || die "build failed (logs: ${LOGS_OUT} after cleanup)"
+  PLAN_DIR=${SCRATCH_ROOT}/plans
+  SCRATCH=${SCRATCH_ROOT}/build_${CBIO_DB_SNAPSHOT}             # = build.sh's scratch name (cleanup copies its logs/)
+  mkdir -p "${PLAN_DIR}" "${SCRATCH}"
+  IMAGE_ID=$(podman image inspect --format '{{.Id}}' "${IMAGE}")
+  log "4/6 Builder: check + build snapshot ${CBIO_DB_SNAPSHOT} (= deploy/c3g-cbioportal-check.sh + c3g-cbioportal-build.sh, FULL=${FULL})"
+
+  ## = check.sh's podman run. Changed lines are marked "## SLURM:"
+  podman run \
+    --rm \
+    --name "c3g-cbioportal-check-${CBIO_DB_SNAPSHOT}" \
+    ${PODMAN_EXTRA_OPTS}                                `## SLURM: no --cpuset-cpus / --cpu-shares / --memory (rootless cgroupfs)` \
+    -v "${SHARED}/studies":/studies:ro                  `## SLURM: no :z (VM: local disk, shared by the 2 pods)` \
+    -v "${SHARED}/reports":/reports:ro \
+    -v "${SHARED}/snapshots":/snapshots:ro \
+    -v "${PLAN_DIR}":/plan:Z \
+    -e CBIO_SNAPSHOT_ID="${CBIO_DB_SNAPSHOT}" \
+    -e CBIO_IMAGE_ID="${IMAGE_ID}" \
+    -e CBIO_FULL_BUILD="${FULL}" \
+    -e CBIO_REPORTS_URL="${CBIO_REPORTS_URL}" \
+    "${IMAGE}" check "/plan/${CBIO_DB_SNAPSHOT}.json" 2>&1 | tee "${PLAN_DIR}/${CBIO_DB_SNAPSHOT}.check.log"
+  rc=${PIPESTATUS[0]}
+  case "${rc}" in
+    0|10) ;;                                            # SLURM: no y/N question (batch job); 10 = cohorts removed vs CURRENT
+    3) die "nothing to build: studies/ + reports/ match CURRENT ($(cat "${SHARED}/snapshots/CURRENT" 2>/dev/null)).
+     FULL=true sbatch ... to rebuild anyway, or CBIO_DB_SNAPSHOT=<id> sbatch ... to serve an existing snapshot" ;;
+    *) die "check failed (exit ${rc}) - log: ${PLAN_DIR}/${CBIO_DB_SNAPSHOT}.check.log" ;;
+  esac
+
+  ## = build.sh's podman run, without the builder pod and its caps (Slurm --mem is the cap). Changed lines: "## SLURM:"
+  podman run \
+    --rm \
+    --name "c3g-cbioportal-build-${CBIO_DB_SNAPSHOT}" \
+    ${PODMAN_EXTRA_OPTS}                                `## SLURM: no --pod / --cpuset-cpus / --memory / --oom-score-adj` \
+    --stop-timeout=150 \
+    -v "${SCRATCH}":/data:Z \
+    -v "${SHARED}/studies":/studies:ro \
+    -v "${SHARED}/reports":/reports:ro \
+    -v "${PLAN_DIR}/${CBIO_DB_SNAPSHOT}.json":/plan.json:ro \
+    -v "${SHARED}/snapshots":/snapshots \
+    -e CBIO_SNAPSHOT_ID="${CBIO_DB_SNAPSHOT}" \
+    -e CBIO_IMAGE_REF="${IMAGE}" \
+    -e CBIO_IMAGE_ID="${IMAGE_ID}" \
+    -e CBIO_REPORTS_URL="${CBIO_REPORTS_URL}" \
+    -e CBIO_IMPORT_JAVA_OPTS="-Xms2G -Xmx8G"            `## SLURM: VM builder -Xmx4G (10 GB pod cap); here Slurm --mem=24G` \
+    -e CH_MAX_MEMORY=8589934592                         `## SLURM: VM builder 4 GB` \
+    "${IMAGE}" build /plan.json 2>&1 | tee "${SCRATCH}/build.log"
+  rc=${PIPESTATUS[0]}
+  [ "${rc}" -eq 0 ] || die "build failed (exit ${rc}) - logs: ${SCRATCH}/build.log, copied to ${LOGS_OUT} at cleanup"
+  cp "${SCRATCH}/build.log" "${SHARED}/snapshots/${CBIO_DB_SNAPSHOT}/logs/build.log" 2>/dev/null
 else
-  log "4/6 Build VM: skipped, serving the existing snapshot ${CBIO_DB_SNAPSHOT}"
-  echo "NOTE: its PCGR report links point to the CBIO_REPORTS_URL it was built with (this job: ${CBIO_REPORTS_URL})"
+  log "4/6 Builder: skipped, serving the existing snapshot ${CBIO_DB_SNAPSHOT}"
+  echo "NOTE: its report links point to the CBIO_REPORTS_URL it was built with (this job: ${CBIO_REPORTS_URL})"
 fi
 [ -f "${SHARED}/snapshots/${CBIO_DB_SNAPSHOT}/READY" ] || die "${SHARED}/snapshots/${CBIO_DB_SNAPSHOT}/READY not found"
 
@@ -417,7 +467,7 @@ done
 ## 0. Once: the repo on Cardinal + shared layout + the image file (built off Cardinal, see build-image-archive.sh)
 # (Cardinal) export TEST_DIR=/Path/to/YOUR/test_dir; T=${TEST_DIR}
 #            cd ${T} && git clone -b sd4h_test git@github.com:c3g/c3g_cbioportal_instance.git
-#            mkdir -p ${T}/shared/{studies,reports,manifests,snapshots} && mkdir -p -m 700 ${T}/secrets
+#            mkdir -p ${T}/shared/{studies,reports,snapshots} && mkdir -p -m 700 ${T}/secrets
 #            mkdir -p ${T}/image   # <- c3g_cbioportal_instance_<release>_<commit>_amd64.tar + .sha256 (scp from the Mac)
 #            (only for IMAGE_SOURCE=pull) module load StdEnv/2023 podman/5.7.1 && podman login ghcr.io --authfile ~/.config/containers/auth.json
 ## 0b. Login + OPA (optional; without login the portal runs with no login and no OPA). Callback on the COmanage client:
@@ -427,15 +477,16 @@ done
 # nano ${T}/secrets/oidc_client_secret   # add the real value on a new line under the comment (never in git)
 # nano ${T}/secrets/oidc_issuer ${T}/secrets/oidc_client_id                        # same
 # nano ${T}/secrets/opa_data.json        # real study ids -> COmanage group names, exactly as in the token
-## 1. Inputs (as on the Build VM): study folder, PCGR reports, manifest
+## 1. Inputs (as in the VM's drop folder): EVERY folder of studies/ is built, + its reports (config/report_types.tsv)
 # SH=${T}/shared
 # cp -r <study_folder> ${SH}/studies/
-# mkdir -p ${SH}/reports/<cancer_study_identifier> && cp <...>.pcgr_acmg.grch38.flexdb.html ${SH}/reports/<cancer_study_identifier>/
-# echo <study_folder> > ${SH}/manifests/test.txt
+# mkdir -p ${SH}/reports/<cancer_study_identifier> && cp <...>.pcgr_acmg.grch38.flexdb.html <...>-T.orange.pdf ${SH}/reports/<cancer_study_identifier>/
+#   (or, from the repo: SHARED=${SH} ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>])
 ## 2. Submit from the repo root (build + serve)
 # cd ${T}/c3g_cbioportal_instance && mkdir -p job_outs
-# sbatch sd4h_slurm/c3g-cbioportal-slurm.sh test.txt
-# IMAGE_ARCHIVE=${T}/image/<file>.tar sbatch sd4h_slurm/c3g-cbioportal-slurm.sh test.txt   # a given image file, not the newest
+# sbatch sd4h_slurm/c3g-cbioportal-slurm.sh
+# IMAGE_ARCHIVE=${T}/image/<file>.tar sbatch sd4h_slurm/c3g-cbioportal-slurm.sh   # a given image file, not the newest
+# FULL=true sbatch sd4h_slurm/c3g-cbioportal-slurm.sh                            # full rebuild although nothing changed
 # IMAGE_SOURCE=pull IMAGE=ghcr.io/c3g/c3g_cbioportal_instance:v2.1.0 sbatch ...   # published image (podman login first)
 # CBIO_DB_SNAPSHOT=<id> sbatch sd4h_slurm/c3g-cbioportal-slurm.sh                # serve / roll back to an existing snapshot
 ## 3. Follow + tunnel (the exact tunnel command is in the log at step 6/6)

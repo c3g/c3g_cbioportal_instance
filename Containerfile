@@ -1,9 +1,9 @@
 ################################################################################
 ### c3g_cbioportal_instance: all-in-one cBioPortal image
 ### cBioPortal webapp + ClickHouse server + MongoDB + session-service in ONE container,
-### started (and stopped, in order) by entrypoint.sh, + reports_server.py (PCGR report tabs, same study access).
-### One image, two roles: `build <manifest>` on the Build VM (imports studies -> DB snapshot on shared storage),
-### `start` on the Host VM (serves a snapshot, never imports). README "Build VM" / "Host VM".
+### started (and stopped, in order) by entrypoint.sh, + reports_server.py (PCGR / ORANGE report tabs, same study access).
+### One image, two roles, in two podman pods on one VM: `build <manifest>` in the builder pod (imports studies ->
+### DB snapshot in the data drop folder), `start` in the host pod (serves a snapshot, never imports). README "How it works".
 ### Versions follow cbioportal-docker-compose for cBioPortal 7.1.2, except MongoDB
 ### (mongo 4.2 does not install on the base image's Ubuntu 24.04 "noble").
 ### Follows https://github.com/c3g/web-app-template: app in /app, data in /data, secrets as env vars.
@@ -23,7 +23,7 @@ FROM --platform=linux/amd64 docker.io/cbioportal/session-service:${SESSION_VERSI
 FROM docker.io/cbioportal/cbioportal:${CBIO_VERSION}
 LABEL maintainer="Gerardo Zapata gerardo.zapata@mcgill.ca"
 LABEL org.opencontainers.image.source="https://github.com/c3g/c3g_cbioportal_instance"
-LABEL org.opencontainers.image.description="All-in-one cBioPortal (webapp + ClickHouse + MongoDB + session-service) with OIDC login, per-study access (COmanage token groups + the app's OPA) and access-checked PCGR report tabs, for the C3G webapp VM"
+LABEL org.opencontainers.image.description="All-in-one cBioPortal (webapp + ClickHouse + MongoDB + session-service) with OIDC login, per-study access (COmanage token groups + the app's OPA) and access-checked PCGR / ORANGE report tabs, for a C3G SD4H VM (host pod + builder pod)"
 LABEL org.opencontainers.image.licenses="AGPL-3.0"
 
 ## cBioPortal version recorded in every snapshot's BUILD_INFO.json; the host refuses a snapshot built with another one
@@ -37,10 +37,12 @@ USER root
 WORKDIR /app
 
 # 1. MongoDB server from the official MongoDB apt repo for this Ubuntu release
-RUN apt-get update && apt-get install -y --no-install-recommends \
+#    + tzdata: the host's scheduled sync runs at local clock times (TZ=America/Toronto in the unit)
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         gnupg \
+        tzdata \
     && curl -fsSL https://www.mongodb.org/static/pgp/server-${MONGO_VERSION}.asc \
         | gpg --dearmor -o /usr/share/keyrings/mongodb-server-${MONGO_VERSION}.gpg \
     && . /etc/os-release \
@@ -59,7 +61,8 @@ RUN /opt/clickhouse/clickhouse --version
 COPY --from=session /app.war /app/session-service.war
 
 # 4. Static ClickHouse configs (password, ports and memory cap are read from the environment)
-COPY config/clickhouse-config.xml config/clickhouse-users.xml /app/config/
+#    + the report types (PCGR, ORANGE, ...: one patient-view tab each, README "Reports")
+COPY config/clickhouse-config.xml config/clickhouse-users.xml config/report_types.tsv /app/config/
 
 # 5. C3G logos (set by entrypoint.sh): full logo centred on the home page (skin.blurb -> images/c3g_logo_new_full_colour_EN_noBack.png),
 #    emblem in the header (skin.right_logo -> images/c3g_logo.png), moved LEFT of the login button by one CSS rule appended
@@ -78,12 +81,12 @@ RUN found=0; \
         echo "WARNING: #rightHeaderContent not in ${css} (cBioPortal changed?) - header logo stays right of the login button"; \
     fi
 
-# 6. Launcher + report gatekeeper + data folder (/data = local disk: DB, config, logs; host also mongo/.
-#    Snapshots come from /snapshots (shared storage); build inputs from /studies and /reports)
-COPY entrypoint.sh reports_server.py /app/
-RUN chmod 755 /app/entrypoint.sh /app/reports_server.py && mkdir -p /data
+# 6. Launcher + report gatekeeper + cohort plan (incremental builds) + data folder (/data = local disk: DB, config,
+#    logs; host also mongo/. Snapshots come from /snapshots (the data drop folder); build inputs from /studies and /reports)
+COPY entrypoint.sh reports_server.py cohort_plan.py /app/
+RUN chmod 755 /app/entrypoint.sh /app/reports_server.py /app/cohort_plan.py && mkdir -p /data
 
-# 8080 = cBioPortal, 8090 = PCGR report gatekeeper (reports_server.py, behind nginx /reports/)
+# 8080 = cBioPortal, 8090 = report gatekeeper (PCGR / ORANGE) (reports_server.py, behind nginx /reports/)
 EXPOSE 8080 8090
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=60s --timeout=30s --start-period=15m --retries=3 \
