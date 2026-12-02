@@ -1,5 +1,5 @@
 # c3g_cbioportal_instance
-_Last Modified:_ 2026-12-01
+_Last Modified:_ 2026-12-02
 
 **Authors:** Gerardo Zapata
 
@@ -74,14 +74,14 @@ More detail: [Who can see what](#who-can-see-what) and [The ClickHouse database]
 
 ## Step by step
 
-`S=/Path/to/YOUR/cbioportal_drop` = the drop folder on the VM (layout in [How it works](#how-it-works)). Commands run from the repo root, on the VM, as `genome`.
+`S=/Path/to/YOUR/cbioportal_drop` = the drop folder on the VM (layout in [How it works](#how-it-works)). Commands run from the repo root, on the VM, as the service user (`genome` on the shared webapp VM, `almalinux` on an SD4H quickhost VM).
 
 ### For updating: add, update or remove a study (builder pod)
 
 **1. Study + reports, in one command.** [`deploy/c3g-cbioportal-add.sh`](deploy/c3g-cbioportal-add.sh) copies the pipeline's cBioPortal study folder to `studies/<study_folder>/`. It also copies every PCGR / ORANGE report found under the report folders you give into `reports/<cancer_study_identifier>/`. It searches those folders recursively, so give the pipeline output folders as they are. It shows what it will do, then asks.
 
 ```bash
-S=/Path/to/YOUR/cbioportal_drop        # on another machine (e.g. the HPC): S=genome@<VM>:/Path/to/YOUR/cbioportal_drop (rsync over ssh)
+S=/Path/to/YOUR/cbioportal_drop        # on another machine (e.g. the HPC): S=<user>@<VM>:/Path/to/YOUR/cbioportal_drop (rsync over ssh)
 SHARED=${S} ./deploy/c3g-cbioportal-add.sh <pipeline_output>/<study_folder> <oncoanalyser_output> <pcgr_output>
 #   studies/<study_folder>/   NEW
 #   reports/<study_id>/   40 report(s): PCGR 20, ORANGE 20
@@ -316,13 +316,13 @@ podman pod ps; podman stats --no-stream                      # from another term
 - The check: [Incremental builds](#incremental-builds). `--yes` skips the question; it refuses when cohorts would be removed unless `CBIO_ALLOW_REMOVE=true`.
 - The build creates pod `c3g-cbioportal-build`, runs the build in it, and removes the pod at the end (also after a failure or Ctrl-C). **One build at a time:** while the pod exists, a second build is refused.
 - **Caps** (variables at the top of the script): own cores `BUILD_CPUSET=6-7`, memory `MEMORY=10g` with no swap (importer `-Xmx4G`, ClickHouse 4 GB), CPU weight `BUILD_CPU_SHARES=128` (default 1024), `BUILD_OOM_SCORE_ADJ=800` (if the VM runs out of memory, the build is killed, not the portal). Optional disk I/O weight `BUILD_IO_WEIGHT`. Exit 137 = killed, usually the memory cap.
-- It refuses to build when cgroup v2 or the `cpu` / `cpuset` / `memory` controllers are not delegated to `genome`, because the caps would then do nothing ([For web app maintainers](#for-web-app-maintainers)).
+- It refuses to build when cgroup v2 or the `cpu` / `cpuset` / `memory` controllers are not delegated to the service user, because the caps would then do nothing ([For web app maintainers](#for-web-app-maintainers)).
 
 - Incremental: starts from a copy of `CURRENT`'s database and imports only the new / changed cohorts. Full: empty database, schema + seed (~2 min on Cardinal), then every cohort.
 - ClickHouse runs in the `SCRATCH_ROOT` folder (local disk), never in the drop folder.
 - Reports in `reports/<cancer_study_identifier>/` (PCGR, ORANGE) are linked to their samples, one tab per type, and put into the snapshot (hard links when unchanged) ([Reports](#reports)). The study folder is never changed.
 - Success: `snapshots/<id>/` with `READY` written last. Failure: only `<id>.partial/` is left, and the host refuses it.
-- Access isn't decided at build time: OPA decides on the host. With `OPA_URL=http://10.0.2.2:8181` (the host pod's OPA) the build warns about studies OPA doesn't list (those would be hidden).
+- Access isn't decided at build time: OPA decides on the host. With `OPA_URL=http://169.254.1.2:8181` (the host pod's OPA) the build warns about studies OPA doesn't list (those would be hidden).
 - Snapshots and scratch folders are never deleted automatically. Remove `SCRATCH_ROOT/build_<id>/` after a good build, and old snapshots once they're no longer needed for a rollback ([Resources](#resources)).
 - A new snapshot is **not** live until it is promoted (next section). `PROMOTE=true ./deploy/c3g-cbioportal-check.sh` runs the promote right after a good build.
 
@@ -580,17 +580,19 @@ From the C3G [web-app-template](https://github.com/c3g/web-app-template/blob/mai
 | Item | This app |
 |------|----------|
 | VM | **One** SD4H VM for both pods (host pod + builder pod), host name **ASK**. Size: 8 vCPU, 32 GB RAM, ~100 GB data disk ([Resources](#resources)) |
-| Login | `bastion_ssh <you>@<VM>` → `sudo machinectl shell genome@` (not `sudo -s`) |
+| Login | Shared webapp VM: `bastion_ssh <you>@<VM>` → `sudo machinectl shell genome@` (not `sudo -s`). SD4H quickhost VM: `ssh almalinux@<VM>` (a direct login, no `machinectl` needed) |
+| Lingering | The service user needs `loginctl enable-linger <user>` (root), or its systemd user units and the pods stop at logout. The shared webapp VM presumably has it already; a quickhost VM gets it from cloud-init |
+| Podman | Podman ≥ 4.4 with pasta (podman 6 removed slirp4netns). The host pod uses `--network pasta`; the builder pod uses `--network pasta:--map-host-loopback=169.254.1.2` to reach the host pod's OPA on the VM's loopback |
 | Units | Host pod: [`deploy/c3g-cbioportal-pod.service`](deploy/c3g-cbioportal-pod.service) (pod, network, ports; `enable --now` this one) + its members [`deploy/c3g-cbioportal-opa.service`](deploy/c3g-cbioportal-opa.service) and [`deploy/c3g-cbioportal.service`](deploy/c3g-cbioportal.service) (`enable`), installed to `~/.config/systemd/user/`. Template unit style (`podman generate systemd` shape, no Quadlet). The builder pod has no unit: [`deploy/c3g-cbioportal-build.sh`](deploy/c3g-cbioportal-build.sh) makes it for one build |
 | Updates | `--label io.containers.autoupdate=registry`: a published GitHub Release (`latest`) is picked up within ~15 min. Roll back by pinning a release tag (`:v1.0.0`). A release that changes cBioPortal's version also needs a new snapshot, so pin the old tag until the new snapshot is ready. A unit from before the promote / fixed-time sync (pinned `CBIO_DB_SNAPSHOT=<id>`, `CBIO_SYNC_SECS`) keeps working with a newer image: it stays pinned and warns |
-| Volume | "Reserve space" in the template, `APPNAME=cbioportal` (XFS label ≤ 12 characters) → `/home/genome/cbioportal-volume:/data:Z`. Must be local/block disk (ClickHouse runs on it) |
+| Volume | "Reserve space" in the template, `APPNAME=cbioportal` (XFS label ≤ 12 characters) → `~/cbioportal-volume:/data:Z` (the service user's home, `%h` in the unit). Must be local/block disk (ClickHouse runs on it) |
 | Drop folder | `<shared>` = where the pipeline data is dropped on the VM: **ASK** (not set yet). Builder pod: `studies/`, `reports/` read-only, `snapshots/` read-write; host pod: `snapshots/` read-only. Seen by both pods, so mounted with `:z` (shared SELinux label); if it turns out to be NFS, `SHARED_LABEL=` and `:ro` only (never relabel NFS) |
-| cgroups | cgroup v2 with the `cpu cpuset memory` (and ideally `io`) controllers delegated to `genome`, or the builder's caps do nothing (the build script refuses to run). Check: `podman info --format '{{.Host.CgroupControllers}}'`. Fix (root): `/etc/systemd/system/user@.service.d/delegate.conf` → `[Service]` `Delegate=cpu cpuset io memory pids`, then `systemctl daemon-reload` and log in again. Optional: `MemoryLow=12G` there too, so the portal's `--memory-reservation` also counts on the user level |
+| cgroups | cgroup v2 with the `cpu cpuset memory` (and ideally `io`) controllers delegated to the service user, or the builder's caps do nothing (the build script refuses to run). Check: `podman info --format '{{.Host.CgroupControllers}}'`. Fix (root): `/etc/systemd/system/user@.service.d/delegate.conf` → `[Service]` `Delegate=cpu cpuset io memory pids`, then `systemctl daemon-reload` and log in again. Optional: `MemoryLow=12G` there too, so the portal's `--memory-reservation` also counts on the user level |
 | Secrets | Prefixed podman secrets, passed as env vars:<br/>`printf '%s' '<value>' \| podman secret create C3G_CBIOPORTAL_OIDC_CLIENT_SECRET -`<br/>`python3 -c 'import secrets; print(secrets.token_hex(16), end="")' \| podman secret create C3G_CBIOPORTAL_CH_PASSWORD -`<br/>To change one: `podman secret rm`, create again, restart the unit |
 | Database | None on the shared Postgres: ClickHouse + MongoDB run inside the container |
 | OIDC client | From the COmanage admins. Redirect URI `https://cbioportal.c3g-app.sd4h.ca/login/oauth2/code/cbio-idp`, `authorization_code` / `client_secret_basic`, scopes `openid profile email org.cilogon.userinfo`, claims `email name` **and `groups`** (the COmanage project groups; study access depends on them) |
 | Auth tier | 3b shape: cBioPortal's own OIDC login + the app's own OPA. No oauth2-proxy: nginx goes straight to the app |
-| OPA | Own container `c3g-cbioportal-opa` **inside the host pod**, pinned `openpolicyagent/opa`, policy `c3g_cbioportal/` in c3g-opa-policies, `--bundle <bundle_url>` (**ASK**: not ready yet). The portal reaches it at `http://127.0.0.1:8181` (same pod; `CBIO_AUTHZ=opa`, `OPA_URL`). The pod also publishes it on the VM's `127.0.0.1:8181` (**ASK** port) for `curl` checks and the build's optional warnings (`http://10.0.2.2:8181`) |
+| OPA | Own container `c3g-cbioportal-opa` **inside the host pod**, pinned `openpolicyagent/opa`, policy `c3g_cbioportal/` in c3g-opa-policies, `--bundle <bundle_url>` (**ASK**: not ready yet). The portal reaches it at `http://127.0.0.1:8181` (same pod; `CBIO_AUTHZ=opa`, `OPA_URL`). The pod also publishes it on the VM's `127.0.0.1:8181` (**ASK** port) for `curl` checks and the build's optional warnings (`http://169.254.1.2:8181`, pasta's `--map-host-loopback` address) |
 | Ports | On the host pod: `8080` portal, `8090` report server (PCGR / ORANGE): **ASK** which host ports. The builder pod publishes none |
 | nginx | Template server block (`*.c3g-app.sd4h.ca` certificate), `server_name cbioportal.c3g-app.sd4h.ca;`, `proxy_pass http://<VM_IP>:<portal_port>;` (**ASK** the VM's IP; the template's `172.16.8.75` is the shared webapp VM) plus the block below (same host name, so the login cookie reaches the report server) |
 | Stop timeout | `--stop-timeout=300` / `TimeoutStopSec=330`: ClickHouse needs time to stop cleanly |

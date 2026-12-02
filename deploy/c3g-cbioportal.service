@@ -15,7 +15,7 @@
 #   -e CBIO_DB_SNAPSHOT=current               -> serve <shared>/snapshots/CURRENT (moved by promote);
 #                                                switched in place at CBIO_SYNC_TIMES, no restart. <id> = pinned
 #   -e TZ, -e CBIO_SYNC_TIMES                 -> local times of the scheduled sync (snapshot check + OPA access)
-# Install (as genome, via `sudo machinectl shell genome@`), with c3g-cbioportal-pod.service (which starts it):
+# Install (as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM]), with c3g-cbioportal-pod.service (which starts it):
 #   cp c3g-cbioportal.service ~/.config/systemd/user/.
 #   systemctl --user enable c3g-cbioportal.service
 ## CHANGE HERE ## <issuer_url>, <client_id>
@@ -49,7 +49,7 @@ ExecStart=/usr/bin/podman run \
 	--name c3g-cbioportal \
 	--stop-timeout=300 \
 	--memory-reservation 12g \
-	-v /home/genome/cbioportal-volume:/data:Z \
+	-v %h/cbioportal-volume:/data:Z \
 	-v <shared>/snapshots:/snapshots:ro,z \
 	-e CBIO_DB_SNAPSHOT=current \
 	-e TZ=America/Toronto \

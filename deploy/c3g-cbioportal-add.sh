@@ -129,7 +129,7 @@ fi
 # (from the repo root; <study_folder> = the pipeline's cBioPortal study folder, <oncoanalyser_output> /
 #  <pcgr_output> = folders holding the reports anywhere below them)
 # SHARED=/Path/to/YOUR/cbioportal_drop ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>
-# SHARED=genome@<VM>:/Path/to/YOUR/cbioportal_drop ./deploy/c3g-cbioportal-add.sh ...    # from another machine (ssh)
+# SHARED=<user>@<VM>:/Path/to/YOUR/cbioportal_drop ./deploy/c3g-cbioportal-add.sh ...    # from another machine (ssh)
 # SHARED=... CHECK=true ./deploy/c3g-cbioportal-add.sh ...    # + the check / build right after (on the VM, in tmux)
 # SHARED=... ./deploy/c3g-cbioportal-add.sh <study_folder>    # study only, reports/<study_id>/ left as it is
 # Several studies: while read -r s; do SHARED=... ./deploy/c3g-cbioportal-add.sh --yes "$s" <report_folder>; done < studies.txt

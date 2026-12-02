@@ -29,7 +29,7 @@ PLAN=${1:?Usage: ./c3g-cbioportal-build.sh <plan file> - normally run by deploy/
 SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}              ## CHANGE HERE - ASK ## the data drop folder on this VM
 SHARED_LABEL=${SHARED_LABEL-z}                               # SELinux label: z (local disk, shared with the host pod)
                                                              # | empty = none (NFS: never relabel)
-SCRATCH_ROOT=${SCRATCH_ROOT:-/home/genome/cbioportal-build}  ## CHANGE HERE ## LOCAL disk, room for ~2 snapshots
+SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## LOCAL disk, room for ~2 snapshots
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}   ## CHANGE HERE ## same tag as the host pod
 ## Builder caps (README "Resources"): measured 1 core avg / 2.5 max, 2.7 GB real RAM for an 86-sample study
 BUILD_POD=${BUILD_POD:-c3g-cbioportal-build}
@@ -47,7 +47,7 @@ CBIO_IMPORT_JAVA_OPTS=${CBIO_IMPORT_JAVA_OPTS:--Xms1G -Xmx4G}
 CH_MAX_MEMORY=${CH_MAX_MEMORY:-4294967296}                   # bytes (4 GB)
 CBIO_REPORTS_URL=${CBIO_REPORTS_URL:-https://cbioportal.c3g-app.sd4h.ca/reports}   # written into the snapshot
 OPA_URL=${OPA_URL:-}                                         # optional: warn about studies OPA does not list
-                                                             #   (host pod's OPA: http://10.0.2.2:8181)
+                                                             #   (host pod's OPA: http://169.254.1.2:8181)
 SNAPSHOT_ID=$(basename "${PLAN}" .json)                      # the plan is <SCRATCH_ROOT>/plans/<snapshot id>.json
 PROMOTE=${PROMOTE:-false}                                    # true = run c3g-cbioportal-promote.sh after a good build
                                                              #        (still shows the change and asks)
@@ -111,12 +111,12 @@ CPUSET_ARGS=()
 RO=":ro${SHARED_LABEL:+,${SHARED_LABEL}}"                    # :ro,z
 RW="${SHARED_LABEL:+:${SHARED_LABEL}}"                       # :z
 
-## The builder pod (removed on exit, also after Ctrl-C or a failure). slirp4netns + host loopback: the optional
-## OPA warnings reach the host pod's OPA at 10.0.2.2:8181. Its own network namespace: its ClickHouse never meets
-## the host's.
+## The builder pod (removed on exit, also after Ctrl-C or a failure). pasta maps the VM's loopback to 169.254.1.2:
+## the optional OPA warnings reach the host pod's OPA there (podman 6 has no slirp4netns). Its own network
+## namespace: its ClickHouse never meets the host's.
 podman pod create \
   --name "${BUILD_POD}" \
-  --network slirp4netns:allow_host_loopback=true \
+  --network pasta:--map-host-loopback=169.254.1.2 \
   ${CPUSET_ARGS[@]+"${CPUSET_ARGS[@]}"} > /dev/null
 trap 'podman pod rm -f -t 150 "${BUILD_POD}" > /dev/null 2>&1 || true' EXIT
 
@@ -162,13 +162,13 @@ exit "${rc}"
 
 
 ### How to run: ###
-# (on the VM as genome, inside tmux - a build can take hours, a dropped ssh session must not stop it)
+# (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], inside tmux - a build can take hours, a dropped ssh session must not stop it)
 # Normally through the check, which plans and then calls this script:
 # SHARED=<shared> ./deploy/c3g-cbioportal-check.sh
 # Directly, with a plan the check wrote but you did not build at the time (it is re-verified first):
-# SHARED=<shared> ./deploy/c3g-cbioportal-build.sh /home/genome/cbioportal-build/plans/<id>.json
+# SHARED=<shared> ./deploy/c3g-cbioportal-build.sh ~/cbioportal-build/plans/<id>.json
 # SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id printed above>     # put it live (asks first)
-# OPA_URL=http://10.0.2.2:8181 SHARED=<shared> ./deploy/c3g-cbioportal-check.sh   # + OPA warnings during the build
+# OPA_URL=http://169.254.1.2:8181 SHARED=<shared> ./deploy/c3g-cbioportal-check.sh   # + OPA warnings during the build
 # podman pod ps; podman stats --no-stream                    # while it runs: the builder pod and its usage
 # Local laptop test (no login on the host; podman machine):
 # SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \
