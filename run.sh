@@ -22,7 +22,7 @@ REPORTS_HOST_PORT=${REPORTS_HOST_PORT:-8090}   ## CHANGE HERE - ASK ## host port
                                                ## (nginx: location /reports/ -> this port, README "Reports")
 OPA_HOST_PORT=${OPA_HOST_PORT:-8181}   ## CHANGE HERE - ASK ## VM 127.0.0.1 port of this app's OPA (curl checks, build warnings)
 OPA_IMAGE=${OPA_IMAGE:-docker.io/openpolicyagent/opa:1.4.2}   ## CHANGE HERE ## pin the current 1.x
-VOLUME=${VOLUME:-/home/genome/cbioportal-volume}
+VOLUME=${VOLUME:-${HOME}/cbioportal-volume}
 SHARED_SNAPSHOTS=${SHARED_SNAPSHOTS:?set SHARED_SNAPSHOTS (<shared>/snapshots: the data drop folder on this VM)}   ## CHANGE HERE - ASK ##
 SHARED_LABEL=${SHARED_LABEL-z}         # SELinux label of the shared folder: z (local disk, shared with the builder pod)
                                        # | empty = none (NFS: never relabel)
@@ -37,7 +37,7 @@ IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}
 podman pod create \
   --replace \
   --name c3g-cbioportal \
-  --network slirp4netns:allow_host_loopback=true \
+  --network pasta \
   -p 127.0.0.1:"${OPA_HOST_PORT}":8181 \
   -p "${REPORTS_HOST_PORT}":8090 \
   -p "${HOST_PORT}":8080

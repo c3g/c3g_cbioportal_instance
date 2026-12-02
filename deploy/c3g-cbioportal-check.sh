@@ -1,7 +1,7 @@
 #!/bin/bash
 ################################################################################
 ### c3g_cbioportal_instance - check the drop folder, then build only what changed (README "Incremental builds")
-### Run on the VM as genome, AFTER a transfer into <shared>/studies (and <shared>/reports) has finished.
+### Run on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], AFTER a transfer into <shared>/studies (and <shared>/reports) has finished.
 ### A cohort = one folder of <shared>/studies = one cBioPortal study (+ its PCGR / ORANGE reports in reports/<study_id>/).
 ###   1. one-off container (same image, the builder's cores, 2 GB): fingerprints every cohort and compares it with
 ###      CURRENT (the snapshot being served) -> prints NEW / CHANGED / SAME / REMOVED, with the samples added /
@@ -22,7 +22,7 @@ YES=${1:-}                                                   # --yes = no questi
                                                              #   removed, unless CBIO_ALLOW_REMOVE=true)
 SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}              ## CHANGE HERE - ASK ## the data drop folder on this VM
 SHARED_LABEL=${SHARED_LABEL-z}                               # SELinux label: z (local disk) | empty = none (NFS)
-SCRATCH_ROOT=${SCRATCH_ROOT:-/home/genome/cbioportal-build}  ## CHANGE HERE ## as in c3g-cbioportal-build.sh (plans/ go here)
+SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## as in c3g-cbioportal-build.sh (plans/ go here)
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}   ## CHANGE HERE ## same tag as the host pod
 BUILD_POD=${BUILD_POD:-c3g-cbioportal-build}
 BUILD_CPUSET=${BUILD_CPUSET-6-7}                             ## CHANGE HERE ## the builder's cores (as in c3g-cbioportal-build.sh;
@@ -105,14 +105,14 @@ exec env SHARED="${SHARED}" SHARED_LABEL="${SHARED_LABEL}" SCRATCH_ROOT="${SCRAT
 
 
 ### How to run: ###
-# (on the VM as genome, inside tmux - a build can take hours; only after the transfer into the drop folder finished)
+# (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], inside tmux - a build can take hours; only after the transfer into the drop folder finished)
 # SHARED=<shared> ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>]
 #                                                            # the study folder (replaced whole) + its PCGR / ORANGE reports
 # SHARED=<shared> ./deploy/c3g-cbioportal-check.sh           # shows NEW / CHANGED / SAME / REMOVED, asks, builds
 # FULL=true SHARED=<shared> ./deploy/c3g-cbioportal-check.sh # full rebuild (every cohort, empty DB)
 # PROMOTE=true SHARED=<shared> ./deploy/c3g-cbioportal-check.sh   # + promote right after a good build (asks again)
 # SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id>    # put it live
-# ls ${SCRATCH_ROOT:-/home/genome/cbioportal-build}/plans/   # every plan + its check log
+# ls ${SCRATCH_ROOT:-~/cbioportal-build}/plans/          # every plan + its check log
 # Local laptop test (podman machine):
 # SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \
 #   MEMORY=8g CBIO_REPORTS_URL=http://localhost:8090/reports ./deploy/c3g-cbioportal-check.sh

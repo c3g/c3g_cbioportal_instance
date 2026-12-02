@@ -44,7 +44,7 @@ podman run \
 
 
 ### How to run: ###
-# (on the VM as genome, after deploy/c3g-cbioportal-build.sh printed "Snapshot ready: .../snapshots/<id>")
+# (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], after deploy/c3g-cbioportal-build.sh printed "Snapshot ready: .../snapshots/<id>")
 # SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id>          # shows the change, asks y/N
 # SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <old id>      # rollback
 # cat <shared>/snapshots/CURRENT <shared>/snapshots/promote.log

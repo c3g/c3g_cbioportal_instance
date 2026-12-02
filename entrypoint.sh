@@ -1675,7 +1675,7 @@ esac
 # ./deploy/c3g-cbioportal-check.sh                             # what changed since CURRENT, asks y/N, then builds
 #                                                              #   only the new / changed cohorts (FULL=true: all)
 # ./deploy/c3g-cbioportal-promote.sh <id>                      # shows the change, asks, writes <shared>/snapshots/CURRENT
-# --- Host pod (as user genome via `sudo machinectl shell genome@`; unit: -e CBIO_DB_SNAPSHOT=current)
+# --- Host pod (as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM]; unit: -e CBIO_DB_SNAPSHOT=current)
 # study access = c3g_cbioportal/data.json in c3g-opa-policies (OPA bundle) x the COmanage groups in the token
 # (nothing to do after a promote: the host switches at 06:00 / 18:00 = CBIO_SYNC_TIMES, without a restart)
 # podman exec c3g-cbioportal /app/entrypoint.sh sync-now       # switch + access now instead of waiting

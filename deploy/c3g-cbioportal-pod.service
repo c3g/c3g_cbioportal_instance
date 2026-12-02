@@ -8,13 +8,13 @@
 #   pod instead of a single container -> the portal and its OPA share one network namespace (OPA = 127.0.0.1:8181)
 #   ports on the pod                  -> 8080 portal, 8090 PCGR report gatekeeper, 127.0.0.1:8181 OPA
 #   TimeoutStopSec + pod stop -t 300  -> time for the portal's ordered shutdown (ClickHouse last, cleanly)
-# Install (as genome, via `sudo machinectl shell genome@`), with the two member units:
+# Install (as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM]), with the two member units:
 #   cp c3g-cbioportal-pod.service c3g-cbioportal-opa.service c3g-cbioportal.service ~/.config/systemd/user/.
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now c3g-cbioportal-pod.service    # starts OPA, then the portal
 ## CHANGE HERE - ASK ## host ports 8080 / 8090 (-p below): agree them with the maintainer
 ## CHANGE HERE - ASK ## host port 8181 (-p 127.0.0.1:8181): OPA, for curl checks on the VM and the optional build
-##                      warnings (OPA_URL=http://10.0.2.2:8181); another app's OPA may already use it
+##                      warnings (OPA_URL=http://169.254.1.2:8181); another app's OPA may already use it
 [Unit]
 Description=C3G cBioPortal host pod (c3g_cbioportal_instance)
 Documentation=man:podman-generate-systemd(1)
@@ -39,7 +39,7 @@ ExecStartPre=/usr/bin/podman pod create \
 	--exit-policy=stop \
 	--replace \
 	--name c3g-cbioportal \
-	--network slirp4netns:allow_host_loopback=true \
+	--network pasta \
 	-p 127.0.0.1:8181:8181 \
 	-p 8090:8090 \
 	-p 8080:8080
