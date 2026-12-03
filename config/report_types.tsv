@@ -9,3 +9,4 @@
 RESOURCE_ID	SUFFIX	DISPLAY_NAME	DESCRIPTION	OPEN_BY_DEFAULT	PRIORITY	ID_TAGS
 PCGR_REPORT	.pcgr_acmg.grch38.flexdb.html	PCGR report	Personal Cancer Genome Reporter (PCGR) report for this sample	true	1	-T
 ORANGE_REPORT	.orange.pdf	ORANGE report	ORANGE (oncoanalyser / hmftools) report for this sample	true	2	-T
+IF_STAINING	.if_staining.pdf	IF staining	Immunofluorescence (IF) staining images for this sample	true	3	-T
