@@ -1,11 +1,11 @@
 # c3g_cbioportal_instance
-_Last Modified:_ 2026-12-02
+_Last Modified:_ 2026-12-03
 
 **Authors:** Gerardo Zapata
 
 Private [cBioPortal](https://www.cbioportal.org/) 7.1.2 for C3G client studies (GRCh38): one podman image holding the webapp, ClickHouse, MongoDB and session-service.
 Login through C3G COmanage (OIDC/CILogon). The app's own **OPA** decides which COmanage group sees which study; a person's groups come from their login token ([Who can see what](#who-can-see-what)).
-Each sample's **PCGR** and **ORANGE** reports open as tabs in the patient view (PCGR first), with the same access. Both are optional, per study ([Reports](#reports)).
+Each sample's **PCGR** and **ORANGE** reports and its **IF staining** (immunofluorescence) PDF open as tabs in the patient view (in that order), with the same access. Each is optional, per study ([Reports](#reports)).
 Home page: the full C3G logo with a welcome and contact text (`CBIO_SKIN_BLURB`). Header: the C3G emblem, left of the login button (`CBIO_RIGHT_LOGO`).
 
 - URL: https://cbioportal.c3g-app.sd4h.ca
@@ -42,7 +42,7 @@ The data is dropped into a **drop folder** on the VM (`<shared>`, location still
 
 1. **Data in.** The C3G analyst copies the pipeline output to the drop folder:
    - each cBioPortal study (a **cohort**) is one folder in `studies/`. Every folder there is served;
-   - its reports (PCGR HTML, ORANGE PDF; each optional) go flat into `reports/<cancer_study_identifier>/`.
+   - its reports (PCGR HTML, ORANGE PDF, IF staining PDF; each optional) go flat into `reports/<cancer_study_identifier>/`.
    - `deploy/c3g-cbioportal-add.sh` does both in one command.
 2. **Check + build (builder pod).** Once the transfer has finished, `deploy/c3g-cbioportal-check.sh`:
    - compares every cohort with the one in `CURRENT` (file fingerprints) and lists it as `NEW`, `CHANGED`, `SAME` or `REMOVED`;
@@ -78,7 +78,7 @@ More detail: [Who can see what](#who-can-see-what) and [The ClickHouse database]
 
 ### For updating: add, update or remove a study (builder pod)
 
-**1. Study + reports, in one command.** [`deploy/c3g-cbioportal-add.sh`](deploy/c3g-cbioportal-add.sh) copies the pipeline's cBioPortal study folder to `studies/<study_folder>/`. It also copies every PCGR / ORANGE report found under the report folders you give into `reports/<cancer_study_identifier>/`. It searches those folders recursively, so give the pipeline output folders as they are. It shows what it will do, then asks.
+**1. Study + reports, in one command.** [`deploy/c3g-cbioportal-add.sh`](deploy/c3g-cbioportal-add.sh) copies the pipeline's cBioPortal study folder to `studies/<study_folder>/`. It also copies every PCGR / ORANGE / IF staining report found under the report folders you give into `reports/<cancer_study_identifier>/`. It searches those folders recursively, so give the pipeline output folders as they are. It shows what it will do, then asks.
 
 ```bash
 S=/Path/to/YOUR/cbioportal_drop        # on another machine (e.g. the HPC): S=<user>@<VM>:/Path/to/YOUR/cbioportal_drop (rsync over ssh)
@@ -241,6 +241,7 @@ Each report type is one tab in the patient view. The types are set in [`config/r
 |---|---|---|
 | PCGR | `<id>.pcgr_acmg.grch38.flexdb.html` | `PCGR report`, first |
 | ORANGE | `<id>.orange.pdf` (oncoanalyser: `<group>/orange/<id>.orange.pdf`, ~8.4 MB) | `ORANGE report`, second |
+| IF staining | `<id>.if_staining.pdf` (immunofluorescence images; placeholder name until the lab's naming is known) | `IF staining`, third |
 
 - **Own tab = `OPEN_BY_DEFAULT` `true`.** In cBioPortal 7.1.2 that flag decides whether a resource gets its own tab in the patient view (`PRIORITY` = order). The patient view still opens on Summary. With `false` the report is only listed under "Files & Links".
 
