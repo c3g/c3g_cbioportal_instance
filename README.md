@@ -86,9 +86,8 @@ SHARED=${S} ./deploy/c3g-cbioportal-add.sh <pipeline_output>/<study_folder> <onc
 #   studies/<study_folder>/   NEW
 #   reports/<study_id>/   40 report(s): PCGR 20, ORANGE 20
 # Copy? [y/N]
-grep -E '^(cancer_study_identifier|groups):' <pipeline_output>/<study_folder>/meta_study.txt
+grep '^cancer_study_identifier:' <pipeline_output>/<study_folder>/meta_study.txt
 #   cancer_study_identifier: <study_id>
-#   groups: <PROJECT>;C3G_ADMINS          ignored on the host: OPA decides (step 5)
 ```
 
 - Both folders end up **exactly** as given. The study folder is replaced whole. `reports/<study_id>/` holds only the reports found, so reports of dropped samples go away. Other studies are never touched.
@@ -436,7 +435,7 @@ git fetch origin --tags
 - It builds exactly the ref's committed code (`git archive <ref>` into a temp folder), with `--platform linux/amd64 --format docker`. Uncommitted changes and macOS `Icon` files never get in.
 - It stops if the result isn't amd64. It prints the cBioPortal version and whether the HEALTHCHECK is kept.
 - Emulated build: allow some time. The `.tar` is a few GB.
-- Releases up to v2.1.0 have no ORANGE reports, no `check` step and no incremental builds: use an image built from this branch with this script.
+- Releases up to v2.1.0 have no ORANGE reports, no `check` step and no incremental builds, and their build stops on a study without a `groups:` line: use an image built from this branch with this script.
 - Rebuild only when the image changes: `Containerfile`, `entrypoint.sh`, `cohort_plan.py`, `reports_server.py`, `config/`, the logo. Changes to the Slurm script or the README need no new image.
 
 *Copy it to Cardinal:*
@@ -485,13 +484,11 @@ ${T}/shared/
 
 ```bash
 cp -r <pipeline_output>/<study_folder> ${T}/shared/studies/
-grep -E '^(cancer_study_identifier|groups):' ${T}/shared/studies/<study_folder>/meta_study.txt
+grep '^cancer_study_identifier:' ${T}/shared/studies/<study_folder>/meta_study.txt
 #   cancer_study_identifier: <study_id>      letters, digits, _ . - only
-#   groups: <PROJECT>;C3G_ADMINS             replaced on the host by OPA's groups (opa_data.json)
 ```
 
-- **I GZ had to add this by hand - to test - CHECK_HERE**
-- With OPA, the `groups:` line doesn't decide access, and an image built from this branch doesn't need one. The v2.1.0 image's build still stops without one.
+- Access comes from OPA (`opa_data.json`), not from `meta_study.txt`: no `groups:` line is needed.
 - These lines come from the pipeline. If they're wrong, fix the pipeline and re-run it; don't edit `meta_study.txt` by hand.
 - **Every folder in `shared/studies/` is a cohort** and goes into the snapshot (there is no manifest any more). Move a folder out to leave it out. Don't leave backup files in a study folder: the check fingerprints every file.
 - The folder name and `cancer_study_identifier` can differ. `reports/` uses the **`cancer_study_identifier`**.
