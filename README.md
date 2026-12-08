@@ -1,5 +1,5 @@
 # c3g_cbioportal_instance
-_Last Modified:_ 2026-12-03
+_Last Modified:_ 2026-12-08
 
 **Authors:** Gerardo Zapata
 
@@ -86,9 +86,8 @@ SHARED=${S} ./deploy/c3g-cbioportal-add.sh <pipeline_output>/<study_folder> <onc
 #   studies/<study_folder>/   NEW
 #   reports/<study_id>/   40 report(s): PCGR 20, ORANGE 20
 # Copy? [y/N]
-grep -E '^(cancer_study_identifier|groups):' <pipeline_output>/<study_folder>/meta_study.txt
+grep '^cancer_study_identifier:' <pipeline_output>/<study_folder>/meta_study.txt
 #   cancer_study_identifier: <study_id>
-#   groups: <PROJECT>;C3G_ADMINS          ignored on the host: OPA decides (step 5)
 ```
 
 - Both folders end up **exactly** as given. The study folder is replaced whole. `reports/<study_id>/` holds only the reports found, so reports of dropped samples go away. Other studies are never touched.
