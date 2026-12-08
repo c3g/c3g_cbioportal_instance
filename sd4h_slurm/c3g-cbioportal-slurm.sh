@@ -39,7 +39,9 @@
 ###     OPA runs as uid 0 inside (--user 0 = you, single-uid namespace). Access = token groups x OPA, as on the VM.
 ###   - Ports are published on 127.0.0.1 of the node only, reached by an SSH tunnel (printed in the job log).
 ###     Other users with a job on the SAME node could reach 127.0.0.1 too (login still required when ON).
-###   - CBIO_REPORTS_URL / CBIO_PORTAL_ORIGIN = http://localhost:<port> (the tunnel), written into the snapshot.
+###   - CBIO_REPORTS_URL / CBIO_PORTAL_ORIGIN = http://localhost:<port> (the tunnel); CBIO_REPORTS_URL is written into
+###     the snapshot. For a snapshot to copy to a VM, build with CBIO_REPORTS_URL=https://<VM name>/reports
+###     (its report tabs then point to the VM, not to this job).
 ###   - No systemd: --cgroups=disabled instead of --cgroups=no-conmon / --sdnotify / --cidfile, no --memory
 ###     (rootless + cgroupfs cannot set limits; Slurm --mem is the cap), --no-healthcheck (no systemd timers;
 ###     the same /app/entrypoint.sh healthcheck is run by this script instead).
@@ -83,7 +85,7 @@ JOB_TMP=${SLURM_TMPDIR:-/localscratch/${USER}.${SLURM_JOB_ID:-nojob}.0}   # node
 
 CTR=c3g-cbioportal                                            # same container name as the VM
 OPA_CTR=c3g-cbioportal-opa                                    # same OPA container name as the VM
-CBIO_REPORTS_URL=http://localhost:${REPORTS_HOST_PORT}/reports
+CBIO_REPORTS_URL=${CBIO_REPORTS_URL:-http://localhost:${REPORTS_HOST_PORT}/reports}   # snapshot for a VM: https://<VM name>/reports
 CBIO_PORTAL_ORIGIN=http://localhost:${HOST_PORT}
 OIDC_REDIRECT_URI=http://localhost:${HOST_PORT}/login/oauth2/code/cbio-idp   # register this callback on the OIDC client
 NODE=$(hostname -s)
@@ -489,6 +491,7 @@ done
 # FULL=true sbatch sd4h_slurm/c3g-cbioportal-slurm.sh                            # full rebuild although nothing changed
 # IMAGE_SOURCE=pull IMAGE=ghcr.io/c3g/c3g_cbioportal_instance:v2.1.0 sbatch ...   # published image (podman login first)
 # CBIO_DB_SNAPSHOT=<id> sbatch sd4h_slurm/c3g-cbioportal-slurm.sh                # serve / roll back to an existing snapshot
+# CBIO_REPORTS_URL=https://<VM name>/reports sbatch ...                         # snapshot to copy to a VM (report links = the VM)
 ## 3. Follow + tunnel (the exact tunnel command is in the log at step 6/6)
 # tail -f job_outs/cbio_sd4h_test_<jobid>.o
 ## 4. Stop cleanly (ordered shutdown + logs to ${SH}/test_logs/<jobid>/)
