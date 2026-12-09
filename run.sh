@@ -9,8 +9,8 @@
 ###   1. c3g-cbioportal-opa   : the app's own OPA (study -> group decisions), = deploy/c3g-cbioportal-opa.service
 ###   2. c3g-cbioportal       : the portal,                                  = deploy/c3g-cbioportal.service
 ### Same flags as the units, minus the systemd-only ones (--cidfile, --pod-id-file, --cgroups, --sdnotify, --rm).
-### Needs the two podman secrets (README "For hosting" step 2), the volume (step 1)
-### and a ghcr.io login (private image, step 2).
+### Needs the two podman secrets (README "Hosting" step 2), the volume (step 2)
+### and a ghcr.io login (private image, step 1).
 ################################################################################
 
 ## CHANGE HERE ##
@@ -19,14 +19,14 @@ OIDC_CLIENT_ID=${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID (from the COmanage client re
 OPA_BUNDLE=${OPA_BUNDLE:?set OPA_BUNDLE (c3g_cbioportal policy bundle from c3g-opa-policies)}   ## CHANGE HERE - ASK ##
 HOST_PORT=${HOST_PORT:-8080}           ## CHANGE HERE - ASK ## host port on the VM, agree it with the maintainer
 REPORTS_HOST_PORT=${REPORTS_HOST_PORT:-8090}   ## CHANGE HERE - ASK ## host port of the report gatekeeper (PCGR / ORANGE)
-                                               ## (nginx: location /reports/ -> this port, README "Reports")
+                                               ## (nginx: location /reports/ -> this port, README "Hosting")
 OPA_HOST_PORT=${OPA_HOST_PORT:-8181}   ## CHANGE HERE - ASK ## VM 127.0.0.1 port of this app's OPA (curl checks, build warnings)
 OPA_IMAGE=${OPA_IMAGE:-docker.io/openpolicyagent/opa:1.4.2}   ## CHANGE HERE ## pin the current 1.x
 VOLUME=${VOLUME:-${HOME}/cbioportal-volume}
-SHARED_SNAPSHOTS=${SHARED_SNAPSHOTS:?set SHARED_SNAPSHOTS (<shared>/snapshots: the data drop folder on this VM)}   ## CHANGE HERE - ASK ##
+SHARED_SNAPSHOTS=${SHARED_SNAPSHOTS:-${HOME}/cbioportal/snapshots}   ## CHANGE HERE ## the drop folder's snapshots/
 SHARED_LABEL=${SHARED_LABEL-z}         # SELinux label of the shared folder: z (local disk, shared with the builder pod)
                                        # | empty = none (NFS: never relabel)
-CBIO_DB_SNAPSHOT=${CBIO_DB_SNAPSHOT:-current}   # current = follow <shared>/snapshots/CURRENT (promote) | <id> = pinned
+CBIO_DB_SNAPSHOT=${CBIO_DB_SNAPSHOT:-current}   # current = follow ~/cbioportal/snapshots/CURRENT (promote) | <id> = pinned
 CBIO_SYNC_TIMES=${CBIO_SYNC_TIMES:-06:00 18:00}   # scheduled sync: snapshot check + OPA access (local time, TZ)
 HOST_MEMORY_RESERVATION=${HOST_MEMORY_RESERVATION:-12g}   # portal memory.low (no hard cap on the host)
 TZ_HOST=${TZ_HOST:-America/Toronto}

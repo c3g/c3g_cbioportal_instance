@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 ################################################################################
 ### c3g_cbioportal_instance - which cohorts a build must (re)import (README "Incremental builds")
-### A cohort = one folder in <shared>/studies/ = one cBioPortal study (its cancer_study_identifier),
-### plus its reports (PCGR, ORANGE, ...: config/report_types.tsv) in <shared>/reports/<cancer_study_identifier>/.
+### A cohort = one folder in <shared>/inbound/ = one cBioPortal study (its cancer_study_identifier),
+### plus its reports (PCGR, ORANGE, ...: config/report_types.tsv) in that folder's reports/ subfolder.
 ###
 ###   plan    compare the drop folder with the base snapshot (CURRENT): every cohort gets a fingerprint
 ###           (sha256 of each file of its study folder + each report). Then
@@ -21,7 +21,7 @@
 ###   resources         build: link a study's reports to its samples -> cBioPortal resource files in the staging copy
 ###                     (one patient-view tab per report type found; exit 3 = no report matches a sample)
 ###   snapshot-reports  build: put the reports of every cohort of the plan into the new snapshot (hard links to the
-###                     base snapshot when a file is unchanged, else copied from the drop folder)
+###                     base snapshot when a file is unchanged, else to the cohort's reports/ in the drop folder)
 ###   types-digest      validate config/report_types.tsv and print its sha256 (a build setting: changed -> full)
 ### Report types (suffix, tab name, ...) come from config/report_types.tsv (--report-types).
 ### Python standard library only (runs inside the image).
@@ -40,6 +40,7 @@ from urllib.parse import quote
 SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 ## = reports_server.py FILE_RE: report files the gatekeeper serves (no '/', no leading '.')
 REPORT_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(html|pdf)$")
+REPORTS_SUBDIR = "reports"
 RESOURCE_ID_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 TYPE_COLS = ["RESOURCE_ID", "SUFFIX", "DISPLAY_NAME", "DESCRIPTION", "OPEN_BY_DEFAULT", "PRIORITY", "ID_TAGS"]
 EXIT_BUILD, EXIT_ERROR, EXIT_NOTHING, EXIT_REMOVALS = 0, 1, 3, 10
@@ -71,10 +72,10 @@ def meta_value(path, key):
 
 
 def study_files(folder):
-    """relative path -> sha256 of every file of the study folder (hidden files / folders skipped)"""
+    """relative path -> sha256 of every file of the study folder (hidden files / folders and reports/ skipped)"""
     out = {}
     for root, dirs, files in os.walk(folder):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (root == folder and d == REPORTS_SUBDIR))
         for name in sorted(files):
             if name.startswith("."):
                 continue
@@ -136,9 +137,13 @@ def report_type(name, types):
     return max(hits, key=lambda t: len(t["SUFFIX"])) if hits else None
 
 
-def report_files(reports_root, study_id, types):
-    """file name -> sha256 of the reports in reports/<study_id>/ (files with a report type's suffix)"""
-    d = os.path.join(reports_root, study_id)
+def reports_dir(study_dir):
+    return os.path.join(study_dir, REPORTS_SUBDIR)
+
+
+def report_files(study_dir, types):
+    """file name -> sha256 of the reports in <study folder>/reports/ (files with a report type's suffix)"""
+    d = reports_dir(study_dir)
     if not os.path.isdir(d):
         return {}
     return {name: sha256_file(os.path.join(d, name)) for name in sorted(os.listdir(d))
@@ -237,30 +242,30 @@ def fingerprint(files, reports):
     return hashlib.sha256(blob).hexdigest()
 
 
-def scan(studies_root, reports_root, types, only_ids=None):
-    """study_id -> cohort {folder, fingerprint, files, reports, samples} for every folder of studies/"""
+def scan(studies_root, types, only_ids=None):
+    """study_id -> cohort {folder, fingerprint, files, reports, samples} for every folder of inbound/"""
     if not os.path.isdir(studies_root):
-        die(f"{studies_root} not found (the drop folder's studies/ is not mounted?)")
+        die(f"{studies_root} not found (the drop folder's inbound/ is not mounted?)")
     cohorts = {}
     for folder in sorted(os.listdir(studies_root)):
         path = os.path.join(studies_root, folder)
         if folder.startswith(".") or not os.path.isdir(path):
             continue
         if not SAFE_ID.match(folder):
-            die(f"studies/{folder}: folder names may only use letters, digits, _ . - (and not start with . _ -)")
+            die(f"inbound/{folder}: folder names may only use letters, digits, _ . - (and not start with . _ -)")
         meta = os.path.join(path, "meta_study.txt")
         if not os.path.isfile(meta):
-            die(f"studies/{folder} has no meta_study.txt - every folder in studies/ must be one complete cBioPortal study")
+            die(f"inbound/{folder} has no meta_study.txt - every folder in inbound/ must be one complete cBioPortal study")
         sid = meta_value(meta, "cancer_study_identifier").replace(" ", "")
         if not sid or not SAFE_ID.match(sid):
-            die(f"studies/{folder}/meta_study.txt: cancer_study_identifier '{sid}' missing or not letters, digits, _ . -")
+            die(f"inbound/{folder}/meta_study.txt: cancer_study_identifier '{sid}' missing or not letters, digits, _ . -")
         if sid in cohorts:
-            die(f"studies/{folder} and studies/{cohorts[sid]['folder']} have the same cancer_study_identifier '{sid}'")
+            die(f"inbound/{folder} and inbound/{cohorts[sid]['folder']} have the same cancer_study_identifier '{sid}'")
         if only_ids is not None and sid not in only_ids:
             cohorts[sid] = {"folder": folder}
             continue
         files = study_files(path)
-        reports = report_files(reports_root, sid, types)
+        reports = report_files(path, types)
         cohorts[sid] = {"folder": folder, "fingerprint": fingerprint(files, reports),
                         "files": files, "reports": reports, "samples": sample_ids(path)}
     return cohorts
@@ -320,7 +325,7 @@ def cmd_plan(a):
     if not SAFE_ID.match(a.snapshot_id) or a.snapshot_id.endswith(".partial"):
         die(f"snapshot id '{a.snapshot_id}' is not valid")
     types = load_report_types(a.report_types)
-    cohorts = scan(a.studies, a.reports, types)
+    cohorts = scan(a.studies, types)
     if not cohorts:
         die(f"no study folder in {a.studies} - nothing to build (drop folder mounted? transfer finished?)")
 
@@ -373,7 +378,7 @@ def cmd_plan(a):
         if sid in removed:
             o = base_cohorts[sid]
             print(f"   {'REMOVED':<8} {'remove':<8} {sid:<34} {len(o.get('samples', [])):>8}  "
-                  f"in CURRENT, no folder in studies/ any more (was {o.get('folder', '?')})")
+                  f"in CURRENT, no folder in inbound/ any more (was {o.get('folder', '?')})")
             continue
         c, st = cohorts[sid], status[sid]
         action = "import" if sid in to_import else "keep"
@@ -422,7 +427,7 @@ def cmd_plan(a):
     print(f" Plan: {a.out}")
     if removed:
         print(f"\n !!! {len(removed)} cohort(s) would DISAPPEAR from the new snapshot: {', '.join(removed)}")
-        print(" !!! (every folder in studies/ is a cohort - was a folder deleted or renamed by mistake?)")
+        print(" !!! (every folder in inbound/ is a cohort - was a folder deleted or renamed by mistake?)")
         return EXIT_REMOVALS
     return EXIT_BUILD
 
@@ -448,7 +453,7 @@ def cmd_verify(a):
         diffs = sorted(k for k in set(plan["config"]) | set(config) if plan["config"].get(k) != config.get(k))
         problems.append("settings changed since the check: " + ", ".join(diffs))
     ## only the cohorts to import are read from the drop folder; kept ones come from the base snapshot
-    now = scan(a.studies, a.reports, load_report_types(a.report_types), only_ids=set(plan["import"]))
+    now = scan(a.studies, load_report_types(a.report_types), only_ids=set(plan["import"]))
     for sid in plan["import"]:
         want = plan["cohorts"][sid]
         if sid not in now:
@@ -496,7 +501,7 @@ def cmd_types_digest(a):
 
 
 def cmd_resources(a):
-    """reports/<study_id>/ -> meta/data_resource_{definition,sample}.txt in the staging copy (never the study folder)"""
+    """<study folder>/reports/ -> data_resource_{definition,sample}.txt in the staging copy (never the study folder)"""
     types = load_report_types(a.report_types)
     samples = clinical_samples(a.study_dir)
     if samples is None:
@@ -566,8 +571,8 @@ def cmd_resources(a):
 
 def cmd_snapshot_reports(a):
     """every cohort's reports -> <out>/<study_id>/. A file unchanged from the link source (same name + sha256 as
-    recorded in its BUILD_INFO) is HARD-LINKED from it (snapshots never change once READY), the rest is copied from
-    the drop folder and checked against the plan. Link source: the plan's base snapshot (incremental), else
+    recorded in its BUILD_INFO) is HARD-LINKED from it (snapshots never change once READY), the rest is hard-linked
+    from the cohort's reports/ in the drop folder (copied when the file system refuses) and checked against the plan. Link source: the plan's base snapshot (incremental), else
     CURRENT (full build), if any."""
     plan = load_plan(a.plan)
     src_id = plan.get("base_snapshot")
@@ -581,7 +586,7 @@ def cmd_snapshot_reports(a):
         src_id, info, _ = load_base(a.snapshots)
         src_cohorts = (info or {}).get("cohorts") or {}
     os.makedirs(a.out, exist_ok=True)
-    total_link = total_copy = 0
+    total_link = total_inbound = total_copy = 0
     for sid in sorted(plan["import"]) + sorted(plan["keep"]):
         want = plan["cohorts"][sid].get("reports") or {}
         if not want:
@@ -589,7 +594,7 @@ def cmd_snapshot_reports(a):
         dst_dir = os.path.join(a.out, sid)
         os.makedirs(dst_dir)
         old = src_cohorts.get(sid, {}).get("reports") or {}
-        n_link = n_copy = 0
+        n_link = n_inbound = n_copy = 0
         for name, sha in sorted(want.items()):
             dst = os.path.join(dst_dir, name)
             src = os.path.join(a.snapshots, src_id, "reports", sid, name) if src_id else ""
@@ -600,17 +605,26 @@ def cmd_snapshot_reports(a):
                     continue
                 except OSError:
                     shutil.copy2(src, dst)          # e.g. a file system without hard links
+                    n_copy += 1
             elif sid in plan["keep"]:
                 die(f"{sid} is kept from {src_id}, but {src or 'its report'} {name} is missing there")
             else:
-                shutil.copy2(os.path.join(a.reports, sid, name), dst)
+                src = os.path.join(reports_dir(os.path.join(a.studies, plan["cohorts"][sid]["folder"])), name)
+                try:
+                    os.link(src, dst)
+                    n_inbound += 1
+                except OSError:
+                    shutil.copy2(src, dst)          # e.g. inbound/ and snapshots/ on two mounts (EXDEV)
+                    n_copy += 1
             if sha256_file(dst) != sha:
-                die(f"reports/{sid}/{name} changed during the build - run the check again")
-            n_copy += 1
+                die(f"report {sid}/{name} changed during the build - run the check again")
         total_link += n_link
+        total_inbound += n_inbound
         total_copy += n_copy
-        print(f"reports/{sid}: {len(want)} file(s) ({n_link} hard-linked from {src_id or 'no snapshot'}, {n_copy} copied)")
-    print(f"Reports: {total_link} hard-linked, {total_copy} copied")
+        print(f"reports/{sid}: {len(want)} file(s) ({n_link} hard-linked from {src_id or 'no snapshot'}, "
+              f"{n_inbound} hard-linked from inbound/, {n_copy} copied)")
+    print(f"Reports: {total_link} hard-linked from the base snapshot, {total_inbound} hard-linked from inbound/, "
+          f"{total_copy} copied")
     return 0
 
 
@@ -619,7 +633,6 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     pl = sub.add_parser("plan")
     pl.add_argument("--studies", required=True)
-    pl.add_argument("--reports", required=True)
     pl.add_argument("--report-types", required=True)
     pl.add_argument("--snapshots", required=True)
     pl.add_argument("--config", required=True, help="JSON of the settings a snapshot depends on")
@@ -629,7 +642,6 @@ def main():
     ve = sub.add_parser("verify")
     ve.add_argument("--plan", required=True)
     ve.add_argument("--studies", required=True)
-    ve.add_argument("--reports", required=True)
     ve.add_argument("--report-types", required=True)
     ve.add_argument("--config", required=True)
     ve.add_argument("--snapshot-id", required=True)
@@ -646,7 +658,7 @@ def main():
     rs.add_argument("--report-types", required=True)
     sr = sub.add_parser("snapshot-reports")
     sr.add_argument("--plan", required=True)
-    sr.add_argument("--reports", required=True)
+    sr.add_argument("--studies", required=True)
     sr.add_argument("--snapshots", required=True)
     sr.add_argument("--out", required=True)
     a = p.parse_args()

@@ -17,16 +17,17 @@
 ### (or PROMOTE=true here): the host switches at its next scheduled sync, without a restart.
 ### ClickHouse never runs in the drop folder: it is only the hand-off area.
 ###
-### <shared> layout (the data drop folder on this VM, seen by both pods):
-###   studies/<folder>/            one folder per cBioPortal study (cohort)  -> /studies   (read-only)
-###   reports/<study_id>/<files>   PCGR / ORANGE reports (report_types.tsv)  -> /reports   (read-only)
-###   snapshots/<id>/              written by this script only               -> /snapshots (host pod: read-only)
+### <shared> layout (the data drop folder on this VM, seen by both pods), mounted ONCE at /shared so the reports can be
+### hard-linked from inbound/ into the snapshot (no second copy; separate mounts would refuse the link):
+###   inbound/<folder>/            one folder per cBioPortal study (cohort)  -> /shared/inbound   (never written)
+###   inbound/<folder>/reports/    its PCGR / ORANGE / IF reports (report_types.tsv)
+###   snapshots/<id>/              written by this script only               -> /shared/snapshots (host pod: read-only)
 ################################################################################
 set -euo pipefail
 
 ## CHANGE HERE ##
 PLAN=${1:?Usage: ./c3g-cbioportal-build.sh <plan file> - normally run by deploy/c3g-cbioportal-check.sh, which makes the plan}
-SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}              ## CHANGE HERE - ASK ## the data drop folder on this VM
+SHARED=${SHARED:-${HOME}/cbioportal}                         ## CHANGE HERE ## the data drop folder on this VM (inbound/ snapshots/)
 SHARED_LABEL=${SHARED_LABEL-z}                               # SELinux label: z (local disk, shared with the host pod)
                                                              # | empty = none (NFS: never relabel)
 SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## LOCAL disk, room for ~2 snapshots
@@ -54,7 +55,7 @@ PROMOTE=${PROMOTE:-false}                                    # true = run c3g-cb
 
 DIVIDER="=================================="; DIVIDER=$DIVIDER$DIVIDER
 
-for d in studies reports snapshots; do
+for d in inbound snapshots; do
   [ -d "${SHARED}/${d}" ] || { echo "ERROR: ${SHARED}/${d} not found (SHARED = the data drop folder; layout in the header)"; exit 1; }
 done
 [ -s "${PLAN}" ] || { echo "ERROR: plan ${PLAN} not found or empty - run deploy/c3g-cbioportal-check.sh"; exit 1; }
@@ -79,7 +80,7 @@ if [ "${CHECK_CGROUPS}" == "true" ]; then
   done
   if [ -n "${missing}" ]; then
     echo "ERROR: cgroup controller(s)${missing} not delegated to $(id -un) (have: ${cg_controllers})."
-    echo "  Without them the builder is NOT capped and could slow the portal. Fix (admin, README 'For web app maintainers'):"
+    echo "  Without them the builder is NOT capped and could slow the portal. Fix (admin):"
     echo "  /etc/systemd/system/user@.service.d/delegate.conf -> [Service] Delegate=cpu cpuset io memory pids"
     exit 1
   fi
@@ -108,7 +109,6 @@ IO_ARGS=()
 [ -z "${BUILD_IO_WEIGHT}" ] || IO_ARGS=(--blkio-weight "${BUILD_IO_WEIGHT}")
 CPUSET_ARGS=()
 [ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS=(--cpuset-cpus "${BUILD_CPUSET}")
-RO=":ro${SHARED_LABEL:+,${SHARED_LABEL}}"                    # :ro,z
 RW="${SHARED_LABEL:+:${SHARED_LABEL}}"                       # :z
 
 ## The builder pod (removed on exit, also after Ctrl-C or a failure). pasta maps the VM's loopback to 169.254.1.2:
@@ -133,10 +133,10 @@ podman run \
   ${IO_ARGS[@]+"${IO_ARGS[@]}"} \
   --stop-timeout=150 \
   -v "${SCRATCH}":/data:Z \
-  -v "${SHARED}/studies":/studies${RO} \
-  -v "${SHARED}/reports":/reports${RO} \
+  -v "${SHARED}":/shared${RW} \
   -v "${PLAN}":/plan.json:ro,Z \
-  -v "${SHARED}/snapshots":/snapshots${RW} \
+  -e CBIO_STUDIES_DIR=/shared/inbound \
+  -e CBIO_SNAPSHOTS_DIR=/shared/snapshots \
   -e CBIO_SNAPSHOT_ID="${SNAPSHOT_ID}" \
   -e CBIO_IMAGE_REF="${IMAGE}" \
   -e CBIO_IMAGE_ID="${IMAGE_ID}" \
@@ -150,7 +150,7 @@ set -e
 
 if [ "${rc}" -eq 0 ]; then
   cp "${SCRATCH}/build.log" "${SHARED}/snapshots/${SNAPSHOT_ID}/logs/build.log" 2>/dev/null || true
-  echo -e "\n ${DIVIDER} \n Snapshot ready: ${SHARED}/snapshots/${SNAPSHOT_ID} \n Put it live: ./deploy/c3g-cbioportal-promote.sh ${SNAPSHOT_ID} (README 'Step by step') \n Scratch ${SCRATCH} can be removed. \n\n"
+  echo -e "\n ${DIVIDER} \n Snapshot ready: ${SHARED}/snapshots/${SNAPSHOT_ID} \n Put it live: ./deploy/c3g-cbioportal-promote.sh ${SNAPSHOT_ID} (README 'Building') \n Scratch ${SCRATCH} can be removed. \n\n"
   if [ "${PROMOTE}" == "true" ]; then
     SHARED="${SHARED}" IMAGE="${IMAGE}" BUILD_CPUSET="${BUILD_CPUSET}" "$(dirname "$0")/c3g-cbioportal-promote.sh" "${SNAPSHOT_ID}" || rc=$?
   fi
@@ -164,11 +164,11 @@ exit "${rc}"
 ### How to run: ###
 # (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], inside tmux - a build can take hours, a dropped ssh session must not stop it)
 # Normally through the check, which plans and then calls this script:
-# SHARED=<shared> ./deploy/c3g-cbioportal-check.sh
+# ./deploy/c3g-cbioportal-check.sh
 # Directly, with a plan the check wrote but you did not build at the time (it is re-verified first):
-# SHARED=<shared> ./deploy/c3g-cbioportal-build.sh ~/cbioportal-build/plans/<id>.json
-# SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id printed above>     # put it live (asks first)
-# OPA_URL=http://169.254.1.2:8181 SHARED=<shared> ./deploy/c3g-cbioportal-check.sh   # + OPA warnings during the build
+# ./deploy/c3g-cbioportal-build.sh ~/cbioportal-build/plans/<id>.json
+# ./deploy/c3g-cbioportal-promote.sh <id printed above>     # put it live (asks first)
+# OPA_URL=http://169.254.1.2:8181 ./deploy/c3g-cbioportal-check.sh   # + OPA warnings during the build
 # podman pod ps; podman stats --no-stream                    # while it runs: the builder pod and its usage
 # Local laptop test (no login on the host; podman machine):
 # SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \

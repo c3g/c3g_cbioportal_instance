@@ -1,8 +1,8 @@
 #!/bin/bash
 ################################################################################
 ### c3g_cbioportal_instance - check the drop folder, then build only what changed (README "Incremental builds")
-### Run on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], AFTER a transfer into <shared>/studies (and <shared>/reports) has finished.
-### A cohort = one folder of <shared>/studies = one cBioPortal study (+ its PCGR / ORANGE reports in reports/<study_id>/).
+### Run on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], AFTER a transfer into <shared>/inbound has finished.
+### A cohort = one folder of <shared>/inbound = one cBioPortal study (+ its PCGR / ORANGE / IF reports in its reports/ subfolder).
 ###   1. one-off container (same image, the builder's cores, 2 GB): fingerprints every cohort and compares it with
 ###      CURRENT (the snapshot being served) -> prints NEW / CHANGED / SAME / REMOVED, with the samples added /
 ###      removed and the files changed, and writes the plan: <SCRATCH_ROOT>/plans/<snapshot id>.json
@@ -20,7 +20,7 @@ set -euo pipefail
 ## CHANGE HERE ##
 YES=${1:-}                                                   # --yes = no question (refused when cohorts would be
                                                              #   removed, unless CBIO_ALLOW_REMOVE=true)
-SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}              ## CHANGE HERE - ASK ## the data drop folder on this VM
+SHARED=${SHARED:-${HOME}/cbioportal}                         ## CHANGE HERE ## the data drop folder on this VM (inbound/ snapshots/)
 SHARED_LABEL=${SHARED_LABEL-z}                               # SELinux label: z (local disk) | empty = none (NFS)
 SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## as in c3g-cbioportal-build.sh (plans/ go here)
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}   ## CHANGE HERE ## same tag as the host pod
@@ -35,8 +35,8 @@ SNAPSHOT_ID=${SNAPSHOT_ID:-$(date '+%Y%m%d-%H%M%S')}
 DIVIDER="=================================="; DIVIDER=$DIVIDER$DIVIDER
 
 [ -z "${YES}" ] || [ "${YES}" == "--yes" ] || { echo "Usage: ./c3g-cbioportal-check.sh [--yes]"; exit 1; }
-for d in studies reports snapshots; do
-  [ -d "${SHARED}/${d}" ] || { echo "ERROR: ${SHARED}/${d} not found (SHARED = the data drop folder: studies/ reports/ snapshots/)"; exit 1; }
+for d in inbound snapshots; do
+  [ -d "${SHARED}/${d}" ] || { echo "ERROR: ${SHARED}/${d} not found (SHARED = the data drop folder: inbound/ snapshots/)"; exit 1; }
 done
 if podman pod exists "${BUILD_POD}"; then
   echo "ERROR: pod ${BUILD_POD} exists - a build is running. Check again when it has finished."
@@ -55,7 +55,7 @@ RO=":ro${SHARED_LABEL:+,${SHARED_LABEL}}"                    # :ro,z
 CPUSET_ARGS=()
 [ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS=(--cpuset-cpus "${BUILD_CPUSET}")
 
-echo -e "\n ${DIVIDER} \n Check ${SHARED}/studies against CURRENT ($(cat "${SHARED}/snapshots/CURRENT" 2>/dev/null || echo none)) \n Image: ${IMAGE} \n\n"
+echo -e "\n ${DIVIDER} \n Check ${SHARED}/inbound against CURRENT ($(cat "${SHARED}/snapshots/CURRENT" 2>/dev/null || echo none)) \n Image: ${IMAGE} \n\n"
 set +e
 podman run \
   --rm \
@@ -63,8 +63,7 @@ podman run \
   ${CPUSET_ARGS[@]+"${CPUSET_ARGS[@]}"} \
   --cpu-shares 128 \
   --memory 2g \
-  -v "${SHARED}/studies":/studies${RO} \
-  -v "${SHARED}/reports":/reports${RO} \
+  -v "${SHARED}/inbound":/studies${RO} \
   -v "${SHARED}/snapshots":/snapshots${RO} \
   -v "${PLAN_DIR}":/plan:Z \
   -e CBIO_SNAPSHOT_ID="${SNAPSHOT_ID}" \
@@ -106,12 +105,12 @@ exec env SHARED="${SHARED}" SHARED_LABEL="${SHARED_LABEL}" SCRATCH_ROOT="${SCRAT
 
 ### How to run: ###
 # (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], inside tmux - a build can take hours; only after the transfer into the drop folder finished)
-# SHARED=<shared> ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>]
+# ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>]
 #                                                            # the study folder (replaced whole) + its PCGR / ORANGE reports
-# SHARED=<shared> ./deploy/c3g-cbioportal-check.sh           # shows NEW / CHANGED / SAME / REMOVED, asks, builds
-# FULL=true SHARED=<shared> ./deploy/c3g-cbioportal-check.sh # full rebuild (every cohort, empty DB)
-# PROMOTE=true SHARED=<shared> ./deploy/c3g-cbioportal-check.sh   # + promote right after a good build (asks again)
-# SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id>    # put it live
+# ./deploy/c3g-cbioportal-check.sh           # shows NEW / CHANGED / SAME / REMOVED, asks, builds
+# FULL=true ./deploy/c3g-cbioportal-check.sh # full rebuild (every cohort, empty DB)
+# PROMOTE=true ./deploy/c3g-cbioportal-check.sh   # + promote right after a good build (asks again)
+# ./deploy/c3g-cbioportal-promote.sh <id>    # put it live
 # ls ${SCRATCH_ROOT:-~/cbioportal-build}/plans/          # every plan + its check log
 # Local laptop test (podman machine):
 # SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \

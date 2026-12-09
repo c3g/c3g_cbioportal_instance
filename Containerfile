@@ -61,7 +61,7 @@ RUN /opt/clickhouse/clickhouse --version
 COPY --from=session /app.war /app/session-service.war
 
 # 4. Static ClickHouse configs (password, ports and memory cap are read from the environment)
-#    + the report types (PCGR, ORANGE, ...: one patient-view tab each, README "Reports")
+#    + the report types (PCGR, ORANGE, ...: one patient-view tab each, README "Building")
 COPY config/clickhouse-config.xml config/clickhouse-users.xml config/report_types.tsv /app/config/
 
 # 5. C3G logos (set by entrypoint.sh): full logo centred on the home page (skin.blurb -> images/c3g_logo_new_full_colour_EN_noBack.png),
@@ -82,7 +82,7 @@ RUN found=0; \
     fi
 
 # 6. Launcher + report gatekeeper + cohort plan (incremental builds) + data folder (/data = local disk: DB, config,
-#    logs; host also mongo/. Snapshots come from /snapshots (the data drop folder); build inputs from /studies and /reports)
+#    logs; host also mongo/. Snapshots come from /snapshots (the data drop folder); build input from /studies = <shared>/inbound, reports in each cohort's reports/)
 COPY entrypoint.sh reports_server.py cohort_plan.py /app/
 RUN chmod 755 /app/entrypoint.sh /app/reports_server.py /app/cohort_plan.py && mkdir -p /data
 

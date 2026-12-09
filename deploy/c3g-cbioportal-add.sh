@@ -1,15 +1,15 @@
 #!/bin/bash
 ################################################################################
-### c3g_cbioportal_instance - put one study + its reports into the drop folder (README "Step by step")
-### One command instead of the manual copies:
-###   - the study folder           -> <shared>/studies/<folder>/                    (replaced whole: a mirror)
-###   - every report found under the given folders (PCGR, ORANGE, ...: config/report_types.tsv), searched
-###     recursively, so the pipeline output folders can be given as they are (e.g. <id>/orange/<id>.orange.pdf)
-###                                -> <shared>/reports/<cancer_study_identifier>/   (flat; holds exactly those
-###                                   reports afterwards, so reports of dropped samples go away)
-### SHARED = the drop folder: a local path (on the VM) or user@host:/path (rsync over ssh, e.g. from the HPC where the
-### pipeline ran). Symlinks are copied as the files they point to (the drop folder must not hold symlinks).
-### Other studies are never touched; removing a study stays manual (delete its folder, README "Step by step").
+### c3g_cbioportal_instance - put one cohort (study + its reports) into the drop folder in ONE transfer (README "Building")
+###   - the study folder           -> <shared>/inbound/<folder>/            (a mirror: files not in the study folder go)
+###   - every report found under the given folders (PCGR, ORANGE, IF staining: config/report_types.tsv), searched
+###     recursively, so the pipeline output folders can be given as they are (e.g. <id>/orange/<id>.orange.pdf);
+###     a reports/ folder inside the study folder is searched too
+###                                -> <shared>/inbound/<folder>/reports/    (flat; holds exactly those reports
+###                                   afterwards, so reports of dropped samples go away)
+### SHARED = the drop folder: a local path (on the VM) or user@host:path (rsync over ssh, e.g. straight from the HPC
+### where the pipeline ran - nothing is staged on the VM). Symlinks are copied as the files they point to.
+### Other cohorts are never touched; removing a cohort stays manual (delete its folder, README "Building").
 ### Shows what it will do and asks first (--yes = no question). Linking reports to samples (SAMPLE_ID / PATIENT_ID,
 ### with or without -T) is done and shown by the check; this script only copies.
 ### Then: the check + build (deploy/c3g-cbioportal-check.sh, on the VM). CHECK=true runs it right away (local SHARED).
@@ -18,7 +18,7 @@
 set -euo pipefail
 
 ## CHANGE HERE ##
-SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}             ## CHANGE HERE - ASK ## drop folder: /path or user@host:/path
+SHARED=${SHARED:-${HOME}/cbioportal}                         ## CHANGE HERE ## drop folder: /path (on the VM) or user@VM:cbioportal
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 REPORT_TYPES=${REPORT_TYPES:-${REPO}/config/report_types.tsv}   # same file as in the image
 CHECK=${CHECK:-false}                                        # true = run deploy/c3g-cbioportal-check.sh afterwards
@@ -27,9 +27,9 @@ DIVIDER="=================================="; DIVIDER=$DIVIDER$DIVIDER
 SAFE_ID_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 die() { echo -e "ERROR: $*" >&2; exit 1; }
 usage() {
-  echo "Usage: SHARED=<drop folder | user@host:/drop/folder> $0 [--yes] <study_folder> [<report_folder> ...]"
+  echo "Usage: SHARED=<drop folder | user@VM:drop/folder> $0 [--yes] <study_folder> [<report_folder> ...]"
   echo "  <report_folder>: searched recursively for the report types of ${REPORT_TYPES}."
-  echo "                   None given = <shared>/reports/<study_id>/ is left as it is."
+  echo "                   None given and no reports/ in the study folder = inbound/<folder>/reports/ on the VM is left as it is."
 }
 
 YES=""
@@ -47,8 +47,11 @@ SID=$(sed -n 's/^cancer_study_identifier:[[:space:]]*//p' "${STUDY}/meta_study.t
 [ -r "${REPORT_TYPES}" ] || die "${REPORT_TYPES} not found (REPORT_TYPES)"
 for d in "$@"; do [ -d "${d}" ] || die "report folder ${d} not found"; done
 command -v rsync > /dev/null || die "rsync not found"
+N_GIVEN=$#
+SEARCH=("$@")
+[ ! -d "${STUDY}/reports" ] || SEARCH+=("${STUDY}/reports")
 
-## Drop folder: local or remote (user@host:/path)
+## Drop folder: local or remote (user@host:path)
 REMOTE=0; RHOST=""; RPATH=${SHARED}
 case "${SHARED}" in
   /*|./*|../*) ;;
@@ -58,46 +61,56 @@ on_drop() {   # on_drop <shell test / command on paths under the drop folder, al
   if [ "${REMOTE}" -eq 1 ]; then ssh "${RHOST}" "$1"; else bash -c "$1"; fi
 }
 q() { printf '%q' "${RPATH}/$1"; }
-on_drop "test -d $(q studies) && test -d $(q reports)" \
-  || die "${SHARED}/studies or ${SHARED}/reports not found (SHARED = the drop folder: studies/ reports/ snapshots/)"
+on_drop "test -d $(q inbound)" \
+  || die "${SHARED}/inbound not found (SHARED = the drop folder: inbound/ snapshots/)"
 
-## Reports: every file with a report type's suffix under the given folders, flat, as symlinks in a temp folder
+## The cohort as it should be on the VM, as symlinks in a temp folder: the study's entries + reports/ (flat)
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/c3g-cbioportal-add.XXXXXX")
 trap 'rm -rf "${TMP}"' EXIT
-mkdir "${TMP}/reports"
+COHORT=${TMP}/${FOLDER}
+mkdir "${COHORT}"
+for entry in "${STUDY}"/*; do
+  [ "$(basename "${entry}")" == "reports" ] || ln -s "${entry}" "${COHORT}/"
+done
 N_REPORTS=0; COUNTS=""; DUPS=""
-if [ $# -gt 0 ]; then
+if [ ${#SEARCH[@]} -gt 0 ]; then
+  mkdir "${COHORT}/reports"
   while IFS=$'\t' read -r suffix label; do
     n=0
     while IFS= read -r -d '' f; do
       b=$(basename "${f}")
       case "${b}" in .*) continue ;; esac
-      if [ -L "${TMP}/reports/${b}" ]; then
-        [ "${f}" -ef "${TMP}/reports/${b}" ] || DUPS="${DUPS}  ${b}: ${f} and $(readlink "${TMP}/reports/${b}")\n"
+      if [ -L "${COHORT}/reports/${b}" ]; then
+        [ "${f}" -ef "${COHORT}/reports/${b}" ] || DUPS="${DUPS}  ${b}: ${f} and $(readlink "${COHORT}/reports/${b}")\n"
         continue
       fi
-      ln -s "$(cd "$(dirname "${f}")" && pwd)/${b}" "${TMP}/reports/${b}"
+      ln -s "$(cd "$(dirname "${f}")" && pwd)/${b}" "${COHORT}/reports/${b}"
       n=$((n + 1))
-    done < <(find -L "$@" -type f -name "*${suffix}" -print0 2>/dev/null)
+    done < <(find -L "${SEARCH[@]}" -type f -name "*${suffix}" -print0 2>/dev/null)
     N_REPORTS=$((N_REPORTS + n))
     COUNTS="${COUNTS}${COUNTS:+, }${label} ${n}"
   done < <(awk -F'\t' '!/^#/ && NF >= 3 && $1 != "RESOURCE_ID" {l = $3; sub(/ [Rr]eport$/, "", l); print $2 "\t" l}' "${REPORT_TYPES}")
   [ -z "${DUPS}" ] || die "two different reports with the same file name (they go into one flat folder):\n${DUPS}"
-  [ "${N_REPORTS}" -gt 0 ] || die "no report (${REPORT_TYPES}) found under: $* - nothing copied.
-       Leave the report folders out to keep <shared>/reports/${SID}/ as it is."
+  if [ "${N_REPORTS}" -eq 0 ]; then
+    [ "${N_GIVEN}" -eq 0 ] || die "no report (${REPORT_TYPES}) found under: $* - nothing copied.
+       Leave the report folders out to keep inbound/${FOLDER}/reports/ on the VM as it is."
+    rmdir "${COHORT}/reports"
+  fi
 fi
 
 ## What it will do
-if on_drop "test -d $(q "studies/${FOLDER}")"; then st_now="REPLACED (mirror: files not in ${STUDY} are deleted there)"; else st_now="NEW"; fi
-if [ $# -eq 0 ]; then
-  rp_now="left as it is (no report folder given)"
+if on_drop "test -d $(q "inbound/${FOLDER}")"; then st_now="REPLACED (mirror: files not in ${STUDY} are deleted there)"; else st_now="NEW"; fi
+KEEP_REPORTS=()
+if [ "${N_REPORTS}" -eq 0 ]; then
+  rp_now="left as it is (no report found or given)"
+  KEEP_REPORTS=(--exclude /reports/)
 else
-  old=$(on_drop "ls -A $(q "reports/${SID}") 2>/dev/null | wc -l" | tr -d '[:space:]')
+  old=$(on_drop "ls -A $(q "inbound/${FOLDER}/reports") 2>/dev/null | wc -l" | tr -d '[:space:]')
   rp_now="${N_REPORTS} report(s): ${COUNTS}$([ "${old:-0}" -eq 0 ] || echo " - REPLACES the ${old} file(s) there")"
 fi
-echo -e "\n ${DIVIDER} \n Study ${SID} (folder ${FOLDER}) -> ${SHARED} \n"
-echo "   studies/${FOLDER}/   ${st_now}"
-echo "   reports/${SID}/   ${rp_now}"
+echo -e "\n ${DIVIDER} \n Study ${SID} (folder ${FOLDER}) -> ${SHARED}/inbound/ \n"
+echo "   inbound/${FOLDER}/           ${st_now}"
+echo "   inbound/${FOLDER}/reports/   ${rp_now}"
 echo "   Which sample each report is linked to (SAMPLE_ID / PATIENT_ID, with or without -T): shown by the check."
 echo
 if [ "${YES}" != "--yes" ]; then
@@ -106,19 +119,16 @@ if [ "${YES}" != "--yes" ]; then
   [[ "${ans}" =~ ^[Yy]([Ee][Ss])?$ ]] || { echo "Nothing copied"; exit 1; }
 fi
 
-## Copy (-rLt: files, folders, times; symlinks copied as the files they point to; permissions NOT copied, so
-## setgid / group-only modes of HPC folders never reach the drop folder; --delete only inside these two folders)
-echo -e "\n ${DIVIDER} \n Copy studies/${FOLDER}/ \n"
-rsync -rLt --delete --exclude '.*' "${STUDY}/" "${SHARED}/studies/${FOLDER}/"
-if [ $# -gt 0 ]; then
-  echo -e "\n ${DIVIDER} \n Copy reports/${SID}/ (${COUNTS}) \n"
-  rsync -rLt --delete "${TMP}/reports/" "${SHARED}/reports/${SID}/"
-fi
+## One rsync (-rLt: files, folders, times; symlinks copied as the files they point to; permissions NOT copied, so
+## setgid / group-only modes of HPC folders never reach the drop folder; --delete only inside this cohort's folder).
+## rsync writes each changed file as a new file, so a report a snapshot hard-links to is never changed in place.
+echo -e "\n ${DIVIDER} \n Copy inbound/${FOLDER}/ \n"
+rsync -rLt --delete --exclude '.*' ${KEEP_REPORTS[@]+"${KEEP_REPORTS[@]}"} "${COHORT}/" "${SHARED}/inbound/${FOLDER}/"
 
-echo -e "\n ${DIVIDER} \n Done: ${SID} is in the drop folder."
+echo -e "\n ${DIVIDER} \n Done: ${SID} is in ${SHARED}/inbound/${FOLDER}/."
 echo " Next, on the VM inside tmux (shows NEW / CHANGED + reports per type, asks, builds; PROMOTE=true promotes after):"
-echo "   SHARED=${RPATH} ./deploy/c3g-cbioportal-check.sh"
-echo " A NEW study is hidden until it is in OPA's c3g_cbioportal/data.json (README 'Step by step', step 5)."
+echo "   ./deploy/c3g-cbioportal-check.sh"
+echo " A NEW study is hidden until it is in ~/cbioportal/opa/data.json (README 'Who can see what')."
 if [ "${CHECK}" == "true" ]; then
   [ "${REMOTE}" -eq 0 ] || die "CHECK=true needs a local SHARED (run the check on the VM)"
   exec env SHARED="${SHARED}" "${REPO}/deploy/c3g-cbioportal-check.sh"
@@ -128,8 +138,8 @@ fi
 ### How to run: ###
 # (from the repo root; <study_folder> = the pipeline's cBioPortal study folder, <oncoanalyser_output> /
 #  <pcgr_output> = folders holding the reports anywhere below them)
-# SHARED=/Path/to/YOUR/cbioportal_drop ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>
-# SHARED=<user>@<VM>:/Path/to/YOUR/cbioportal_drop ./deploy/c3g-cbioportal-add.sh ...    # from another machine (ssh)
-# SHARED=... CHECK=true ./deploy/c3g-cbioportal-add.sh ...    # + the check / build right after (on the VM, in tmux)
-# SHARED=... ./deploy/c3g-cbioportal-add.sh <study_folder>    # study only, reports/<study_id>/ left as it is
+# SHARED=<user>@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>   # from the HPC
+# ./deploy/c3g-cbioportal-add.sh <study_folder> <report_folder> ...    # on the VM (SHARED defaults to ~/cbioportal)
+# CHECK=true ./deploy/c3g-cbioportal-add.sh ...                        # + the check / build right after (on the VM, in tmux)
+# ./deploy/c3g-cbioportal-add.sh <study_folder>                        # study only, inbound/<folder>/reports/ left as it is
 # Several studies: while read -r s; do SHARED=... ./deploy/c3g-cbioportal-add.sh --yes "$s" <report_folder>; done < studies.txt

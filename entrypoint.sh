@@ -7,7 +7,7 @@
 ###   -> mongod -> session-service -> cBioPortal webapp (login through OIDC) -> report gatekeeper
 ###
 ### One image, two roles, in two podman pods on ONE VM (README "How it works"):
-###   BUILDER POD  `check` compares the drop folder (/studies, /reports) with CURRENT -> a plan; `build` imports the
+###   BUILDER POD  `check` compares the drop folder's cohorts (/studies) with CURRENT -> a plan; `build` imports the
 ###                plan's NEW / CHANGED cohorts into a ClickHouse DB on local scratch (/data) and publishes it
 ###                as a snapshot in the data drop folder (/snapshots/<id>/). Never serves anything. Capped
 ###                (own cores, memory limit) by deploy/c3g-cbioportal-build.sh so it never takes from the host.
@@ -17,8 +17,8 @@
 ###             at every CBIO_SYNC_TIMES (06:00 + 18:00), switch to it IN PLACE when it changed (no container restart).
 ###
 ### Subcommands:
-###   check [<plan>]    (deploy/c3g-cbioportal-check.sh) cohort = every folder of /studies (one cBioPortal study each)
-###                     + /reports/<study_id>/. Fingerprints them, compares with CURRENT's (BUILD_INFO.json), prints
+###   check [<plan>]    (deploy/c3g-cbioportal-check.sh) cohort = every folder of /studies (one cBioPortal study each,
+###                     its reports in its reports/ subfolder). Fingerprints them, compares with CURRENT's (BUILD_INFO.json), prints
 ###                     NEW / CHANGED / SAME / REMOVED and writes the plan (cohort_plan.py; default /plan/plan.json).
 ###                     Exit 0 = build, 3 = nothing changed, 10 = build that removes cohorts.
 ###   build <plan>      (builder pod, one-off `podman run --rm`; deploy/c3g-cbioportal-build.sh) checks the plan still
@@ -28,9 +28,9 @@
 ###                       full:        empty DB -> schema + seed -> import every cohort;
 ###                     -> offline validation per cohort -> stop ClickHouse -> publish /snapshots/<id>/
 ###                     {clickhouse/, reports/, logs/, BUILD_INFO.json (+ cohort fingerprints), READY (last)}.
-###                     Reports in /reports/<study_id>/ (PCGR HTML, ORANGE PDF, ...: CBIO_REPORT_TYPES) are linked to
+###                     Reports in <cohort>/reports/ (PCGR HTML, ORANGE PDF, ...: CBIO_REPORT_TYPES) are linked to
 ###                     their samples as cBioPortal "resources" (one tab per type; generated in a staging copy, the
-###                     study folder is not changed) and put in the snapshot (hard links when unchanged).
+###                     study folder is not changed) and hard-linked into the snapshot (copied if links fail).
 ###   start             (host pod, default CMD) activate CBIO_DB_SNAPSHOT, then start every service, webapp + report
 ###                     gatekeeper last. On SIGTERM (podman stop) stops reports -> webapp -> session -> mongod -> ClickHouse.
 ###                     At each CBIO_SYNC_TIMES: snapshot check (follow CURRENT) + access sync + cache refresh.
@@ -65,7 +65,8 @@
 ###             Build: clickhouse/, config/ (staging/, importer JAR), logs/, portalinfo/  (scratch, one per build)
 ###           /snapshots (CBIO_SNAPSHOTS_DIR) = <shared>/snapshots in the data drop folder: builder writes, host reads only.
 ###             /snapshots/CURRENT = the snapshot id the host should serve (written only by `promote`; log: promote.log).
-###           Build inputs (read-only): /studies/<folder>/ (pipeline output), /reports/<study_id>/ (PCGR / ORANGE reports).
+###           Build input: /studies/<folder>/ = <shared>/inbound/<folder>/ (pipeline output + reports/ subfolder).
+###           The build mounts <shared> once, so reports can be hard-linked from inbound/ into the snapshot.
 ################################################################################
 set -euo pipefail
 
@@ -115,7 +116,7 @@ CH_NATIVE_PORT=${CH_NATIVE_PORT:-9000}
 SESSION_PORT=${SESSION_PORT:-5001}
 MONGO_PORT=${MONGO_PORT:-27017}
 
-## CHANGE HERE ## reports: PCGR, ORANGE, ... (README "Reports")
+## CHANGE HERE ## reports: PCGR, ORANGE, ... (README "Building")
 CBIO_REPORTS_PORT=${CBIO_REPORTS_PORT:-8090}       # report gatekeeper (reports_server.py), published + behind nginx /reports/
 CBIO_REPORTS_URL=${CBIO_REPORTS_URL:-https://cbioportal.c3g-app.sd4h.ca/reports}   # public base URL written into the study
 CBIO_REPORT_TYPES=${CBIO_REPORT_TYPES:-/app/config/report_types.tsv}   # one line per type: suffix, tab name, description,
@@ -144,8 +145,7 @@ CBIO_VERSION=${CBIO_VERSION:-unknown}              # set by the Containerfile (E
 ## Fixed paths / names (DATA itself can be moved with CBIO_DATA_DIR - same value in both roles)
 DATA=${CBIO_DATA_DIR:-/data}                       # C3G web-app-template: app data under /data
 STUDIES=${CBIO_STUDIES_DIR:-/studies}              # build input: study folders (read-only mount)
-REPORTS=${CBIO_BUILD_REPORTS_DIR:-/reports}        # build input: reports/<study_id>/<SAMPLE_ID or PATIENT_ID><type suffix>
-                                                   # (host: set to the active snapshot's reports/ by check_snapshot)
+REPORTS=""                                         # host: the active snapshot's reports/ (set by check_snapshot)
 CONF=${DATA}/config
 LOGS=${DATA}/logs
 ACCESS_FILE=${CBIO_ACCESS_FILE:-${DATA}/access/users.tsv}   # host, CBIO_AUTHZ=cbioportal: who can log in + their groups
@@ -296,7 +296,7 @@ check_auth() {
         [ -n "${!v:-}" ] || missing="${missing} ${v}"
       done
       [ -z "${missing}" ] || die "login is required (CBIO_AUTH=oauth2) but these are not set:${missing}
-       See README 'How to Run'. For a local test without login ONLY: -e CBIO_AUTH=false"
+       See README 'Hosting'. For a local test without login ONLY: -e CBIO_AUTH=false"
       case "${CBIO_AUTHZ}" in
         opa)
           [ -n "${OPA_URL}" ] && [ -n "${OPA_POLICY_PATH}" ] || die "CBIO_AUTHZ=opa needs OPA_URL and OPA_POLICY_PATH"
@@ -521,7 +521,7 @@ start_webapp() {   # = cbioportal service
   wait_for "http_up http://127.0.0.1:${CBIO_PORT}/api/health" "cBioPortal webapp" "${WEB_PID}" 900
 }
 
-start_reports() {   # report gatekeeper: serves the snapshot's reports/ after asking the webapp (README "Reports")
+start_reports() {   # report gatekeeper: serves the snapshot's reports/ after asking the webapp (README "Building")
   python3 -I /app/reports_server.py \
     --port "${CBIO_REPORTS_PORT}" --portal-port "${CBIO_PORT}" \
     --reports-dir "${REPORTS}" --auth "${CBIO_AUTH}" \
@@ -805,7 +805,7 @@ report_refresh() {   # podman exec subcommands: try to refresh the running webap
 
 ## stage_reports <study_dir> <study_id> <folder_name>: sets IMPORT_DIR (= study_dir when there is nothing to add)
 stage_reports() {
-  local study_dir=$1 study_id=$2 folder=$3 rdir=${REPORTS}/$2 stage entry rc=0
+  local study_dir=$1 study_id=$2 folder=$3 rdir=$1/reports stage entry rc=0
   IMPORT_DIR=${study_dir}
   log "Reports (${rdir}/, types: ${CBIO_REPORT_TYPES})"
   if grep -qsE '^resource_type:' "${study_dir}"/*meta*.txt; then
@@ -817,7 +817,9 @@ stage_reports() {
 
   stage=${CONF}/staging/${folder}
   rm -rf "${stage}"; mkdir -p "${stage}"
-  for entry in "${study_dir}"/*; do ln -s "${entry}" "${stage}/"; done
+  for entry in "${study_dir}"/*; do
+    [ "${entry}" == "${rdir}" ] || ln -s "${entry}" "${stage}/"
+  done
 
   python3 -I "${COHORT_PLAN}" resources --study-dir "${study_dir}" --stage "${stage}" --reports-dir "${rdir}" \
     --study-id "${study_id}" --base-url "${CBIO_REPORTS_URL%/}" --report-types "${CBIO_REPORT_TYPES}" || rc=$?
@@ -1039,7 +1041,8 @@ scheduled_sync() {
 
 ## publish_snapshot <plan>: build - copy the stopped DB + reports + logs to SNAPSHOTS/<id>.partial, rename, READY last.
 ## Reports (cohort_plan.py snapshot-reports): a file unchanged since the base snapshot (CURRENT for a full build) is
-## hard-linked from it - kept cohorts entirely, unchanged files of rebuilt ones - the rest is copied from /reports.
+## hard-linked from it - kept cohorts entirely, unchanged files of rebuilt ones - the rest is hard-linked from the
+## cohort's reports/ in inbound/ (same mount; copied if the link fails), so no report is stored twice.
 ## Snapshots never change once READY, so the links are safe, and the ORANGE PDFs (~8 MB each) are stored once.
 publish_snapshot() {
   local plan=$1 final part
@@ -1050,7 +1053,7 @@ publish_snapshot() {
   cp_db "${DATA}/clickhouse" "${part}/clickhouse"
   rm -f "${part}/clickhouse/status" "${part}/clickhouse/.snapshot_id"
   mkdir -p "${part}/reports" "${part}/logs"
-  python3 -I "${COHORT_PLAN}" snapshot-reports --plan "${plan}" --reports "${REPORTS}" --snapshots "${SNAPSHOTS}" \
+  python3 -I "${COHORT_PLAN}" snapshot-reports --plan "${plan}" --studies "${STUDIES}" --snapshots "${SNAPSHOTS}" \
     --out "${part}/reports" || die "could not put the reports into ${part}/reports"
   cp "${LOGS}"/import_*.log "${LOGS}"/import_validation_*.html "${LOGS}"/remove_*.log "${LOGS}/dumpPortalInfo.log" "${part}/logs/" 2>/dev/null || true
   cp "${plan}" "${part}/logs/plan.json"
@@ -1164,7 +1167,7 @@ do_start() {
   esac
   log "All services up, serving snapshot ${ACTIVE_ID} (${follow}). Logs: ${LOGS}/
  Scheduled sync at ${CBIO_SYNC_TIMES}: snapshot check + access (${access_src}) + cache. Now: sync-now / sync-access.
- New / updated studies: build in the builder pod, then promote (README 'Step by step')."
+ New / updated studies: build in the builder pod, then promote (README 'Building')."
 
   ## Stay in the foreground. At each CBIO_SYNC_TIMES (or on SIGUSR1 = sync-now): follow CURRENT (switch in place),
   ## re-apply the access, refresh the webapp. If any service exits on its own, stop the others and exit 1
@@ -1197,7 +1200,7 @@ do_start() {
 ## Access is NOT decided here: the host writes OPA's groups into the DB at start (fail closed).
 import_study() {
   local study_dir=$1 study rc allowed
-  [ -d "${study_dir}" ] || die "${study_dir} not found inside the container (study folders go in <shared>/studies/, mounted at ${STUDIES})"
+  [ -d "${study_dir}" ] || die "${study_dir} not found inside the container (study folders go in <shared>/inbound/, mounted at ${STUDIES})"
   study_dir=$(realpath "${study_dir}")
   [ -s "${study_dir}/meta_study.txt" ] || die "no meta_study.txt in ${study_dir} (pipeline output complete?)"
   study=$(basename "${study_dir}")
@@ -1258,7 +1261,7 @@ import_study() {
   printf '%s\t%s\n' "${study}" "${study_id}" >> "${STUDY_SUMMARY}"
 }
 
-### Incremental builds (README "Incremental builds"): cohort = one folder of /studies = one cBioPortal study
+### Incremental builds (README "Incremental builds"): cohort = one folder of /studies (<shared>/inbound) = one cBioPortal study
 
 plan_config() {   # the settings a snapshot depends on: any change between CURRENT and now -> full rebuild
   local types
@@ -1313,13 +1316,13 @@ do_check() {
     || die "CBIO_SNAPSHOT_ID '${CBIO_SNAPSHOT_ID}' is not a valid id (letters, digits, _ . -)"
   [ -d "$(dirname "${out}")" ] && [ -w "$(dirname "${out}")" ] || die "$(dirname "${out}") is not a writable folder (plan)"
   [ -d "${SNAPSHOTS}" ] || die "${SNAPSHOTS} not mounted (<shared>/snapshots)"
-  [ -d "${STUDIES}" ] || die "${STUDIES} not mounted (<shared>/studies)"
+  [ -d "${STUDIES}" ] || die "${STUDIES} not mounted (<shared>/inbound)"
   CBIO_AUTH=false
   check_reports
   [ "${CBIO_FULL_BUILD}" != "true" ] || full=(--full)
   log "Check: drop folder vs CURRENT (next snapshot id: ${CBIO_SNAPSHOT_ID})"
   config=$(plan_config)
-  python3 -I "${COHORT_PLAN}" plan --studies "${STUDIES}" --reports "${REPORTS}" --report-types "${CBIO_REPORT_TYPES}" \
+  python3 -I "${COHORT_PLAN}" plan --studies "${STUDIES}" --report-types "${CBIO_REPORT_TYPES}" \
     --snapshots "${SNAPSHOTS}" --config "${config}" --snapshot-id "${CBIO_SNAPSHOT_ID}" --out "${out}" \
     ${full[@]+"${full[@]}"} || rc=$?
   exit "${rc}"
@@ -1380,7 +1383,7 @@ do_build() {
   ## The drop folder may have changed since the check: the cohorts to import must still match the plan
   log "Plan check"
   config=$(plan_config)
-  python3 -I "${COHORT_PLAN}" verify --plan "${plan}" --studies "${STUDIES}" --reports "${REPORTS}" \
+  python3 -I "${COHORT_PLAN}" verify --plan "${plan}" --studies "${STUDIES}" \
     --report-types "${CBIO_REPORT_TYPES}" --config "${config}" --snapshot-id "${CBIO_SNAPSHOT_ID}" \
     || die "the drop folder or the settings changed since the check - run deploy/c3g-cbioportal-check.sh again"
   if [ "${mode}" == "incremental" ]; then
@@ -1404,7 +1407,7 @@ do_build() {
     migrate_schema
   fi
 
-  log "2/5 Remove ${#removes[@]} cohort(s) no longer in studies/"
+  log "2/5 Remove ${#removes[@]} cohort(s) no longer in inbound/"
   for sid in "${removes[@]}"; do
     remove_study "${sid}"
   done
@@ -1414,7 +1417,7 @@ do_build() {
     log "3/5 Cohort ${i}/${#imports[@]}: ${folder} (whole cohort; an older version is removed first)"
     import_study "${STUDIES}/${folder}"
     [ "${study_id}" == "${import_ids[$((i - 1))]}" ] \
-      || die "studies/${folder} now has cancer_study_identifier '${study_id}', the plan says '${import_ids[$((i - 1))]}'"
+      || die "inbound/${folder} now has cancer_study_identifier '${study_id}', the plan says '${import_ids[$((i - 1))]}'"
   done
   if [ "${mode}" == "incremental" ]; then
     [ "${#imports[@]}" -gt 0 ] || refresh_derived_tables
@@ -1435,7 +1438,7 @@ do_build() {
   trap - EXIT TERM INT
   log "Build done (${mode}): ${SNAPSHOTS}/${CBIO_SNAPSHOT_ID}
  Put it live: deploy/c3g-cbioportal-promote.sh ${CBIO_SNAPSHOT_ID} (shows what changes, asks, writes CURRENT);
- the host switches at its next sync time or with sync-now (README 'Step by step').
+ the host switches at its next sync time or with sync-now (README 'Building').
  The scratch folder (${DATA} here) is no longer needed."
 }
 
@@ -1543,7 +1546,7 @@ for sid in sorted(set(old) | set(nxt)):
 print(f"\n  {len(old)} -> {len(nxt)} studies ({len(set(nxt) - set(old))} added, {len(removed)} removed)")
 if removed:
     print(f"\n  !!! {len(removed)} study(ies) would DISAPPEAR from the portal: {', '.join(removed)}")
-    print("  !!! (every folder in studies/ is a study - was a folder deleted or renamed?)")
+    print("  !!! (every folder in inbound/ is a study - was a folder deleted or renamed?)")
     sys.exit(10)
 PYEOF
   [ "${rc}" -eq 0 ] || [ "${rc}" -eq 10 ] || die "could not compare ${id} with CURRENT (${cur:-none})"
@@ -1663,20 +1666,20 @@ case "${CMD}" in
   sync-access) do_sync_access ;;
   healthcheck) do_healthcheck ;;
   import)      die "the portal no longer imports: studies go into a snapshot made by the builder pod
-       (deploy/c3g-cbioportal-check.sh -> /app/entrypoint.sh check + build <plan>), README 'Step by step'" ;;
+       (deploy/c3g-cbioportal-check.sh -> /app/entrypoint.sh check + build <plan>), README 'Building'" ;;
   *)           echo "Usage: /app/entrypoint.sh {check [/plan/plan.json]|build /plan.json|promote <id> [--yes]|start|snapshots|studies|users|sync-now|sync-access|healthcheck}"; exit 1 ;;
 esac
 
 
 ### How to run: ###
 # (full commands in README.md; <shared> = the data drop folder on the VM, seen by both pods)
-# --- Builder pod: one folder per study in <shared>/studies/, its PCGR / ORANGE reports in <shared>/reports/<study_id>/
-# SHARED=<shared> ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>]   # both in one go
+# --- Builder pod: one folder per study in <shared>/inbound/, its PCGR / ORANGE / IF reports in its reports/ subfolder
+# ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> [<pcgr_output>]   # both in one go
 # ./deploy/c3g-cbioportal-check.sh                             # what changed since CURRENT, asks y/N, then builds
 #                                                              #   only the new / changed cohorts (FULL=true: all)
 # ./deploy/c3g-cbioportal-promote.sh <id>                      # shows the change, asks, writes <shared>/snapshots/CURRENT
 # --- Host pod (as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM]; unit: -e CBIO_DB_SNAPSHOT=current)
-# study access = c3g_cbioportal/data.json in c3g-opa-policies (OPA bundle) x the COmanage groups in the token
+# study access = ~/cbioportal/opa/data.json (OPA, loaded by c3g-cbioportal-opa.service) x the COmanage groups in the token
 # (nothing to do after a promote: the host switches at 06:00 / 18:00 = CBIO_SYNC_TIMES, without a restart)
 # podman exec c3g-cbioportal /app/entrypoint.sh sync-now       # switch + access now instead of waiting
 # podman logs -f c3g-cbioportal

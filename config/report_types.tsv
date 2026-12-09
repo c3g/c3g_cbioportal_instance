@@ -1,5 +1,5 @@
-### c3g_cbioportal_instance - report types shown as tabs in the patient view (README "Reports")
-### One line per type. Reports go flat in <shared>/reports/<cancer_study_identifier>/, named
+### c3g_cbioportal_instance - report types shown as tabs in the patient view (README "Building")
+### One line per type. Reports go flat in <shared>/inbound/<cohort>/reports/, named
 ### <SAMPLE_ID or PATIENT_ID><SUFFIX>; ID_TAGS = an extra tag the file's id may have or lack ("-T": S1-T.orange.pdf
 ### links to sample S1, S1.orange.pdf to sample S1-T), "-" = exact names only. SUFFIX ends in .html or .pdf.
 ### Every type is optional per study: a study gets one tab per type it has reports for (PRIORITY = tab order).

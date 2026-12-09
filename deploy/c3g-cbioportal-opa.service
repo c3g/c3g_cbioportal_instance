@@ -1,14 +1,15 @@
 # systemd user unit for the app's own OPA container, from the web-app-template (for-maintainers.md, "OPA").
 # One OPA per app, pinned release. It runs INSIDE the host pod (c3g-cbioportal-pod.service): the portal reaches it
 # at 127.0.0.1:8181 in the pod; the pod publishes it on the VM's 127.0.0.1:8181 only.
-# It holds the study -> group decisions (policy c3g_cbioportal/authz from c3g-opa-policies).
+# It holds the study -> group decisions: ~/cbioportal/opa/authz.rego + data.json (copied from this repo's
+# opa/c3g_cbioportal/, edited by hand for now; later kept in step with c3g-opa-policies). The c3g_cbioportal: prefix
+# loads data.json under data.c3g_cbioportal, as the policy expects. --watch reloads both files after an edit
+# (then: podman exec c3g-cbioportal /app/entrypoint.sh sync-access).
 # If it is down, c3g-cbioportal hides every study (fail closed) until it answers again.
 # c3g_cbioportal_instance: --pod-id-file instead of --network / -p (the pod owns the network and the ports).
 # Install (as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM]), with c3g-cbioportal-pod.service (which starts it):
 #   cp c3g-cbioportal-opa.service ~/.config/systemd/user/.
 #   systemctl --user enable c3g-cbioportal-opa.service
-## CHANGE HERE - ASK ## <bundle_url>: where c3g-opa-policies publishes c3g_cbioportal-bundle.tar.gz
-##   (template form `--bundle <bundle URL>`; if OPA needs a remote-bundle config instead, the maintainer adapts it)
 ## CHANGE HERE ## OPA release: pin the current 1.x
 [Unit]
 Description=c3g-cbioportal-opa
@@ -34,8 +35,9 @@ ExecStart=/usr/bin/podman run \
 	-d \
 	--replace \
 	--name c3g-cbioportal-opa \
+	-v %h/cbioportal/opa:/policy:ro,z \
 	docker.io/openpolicyagent/opa:1.4.2 \
-	run --server --addr 0.0.0.0:8181 --bundle <bundle_url>
+	run --server --addr 0.0.0.0:8181 --watch c3g_cbioportal:/policy
 ExecStop=/usr/bin/podman stop --ignore --cidfile=%t/%n.ctr-id
 ExecStopPost=/usr/bin/podman rm -f --ignore --cidfile=%t/%n.ctr-id
 Type=notify

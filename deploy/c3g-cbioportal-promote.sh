@@ -1,6 +1,6 @@
 #!/bin/bash
 ################################################################################
-### c3g_cbioportal_instance - put a snapshot live (README "Step by step")
+### c3g_cbioportal_instance - put a snapshot live (README "Building")
 ### Builder side (the host pod only mounts <shared>/snapshots read-only). One-off container, same image, on the
 ### builder's cores (BUILD_CPUSET) with a small memory cap, so it never takes from the host pod:
 ###   checks the snapshot (READY, cBioPortal version) -> shows what changes against <shared>/snapshots/CURRENT
@@ -13,10 +13,10 @@
 set -euo pipefail
 
 ## CHANGE HERE ##
-SNAPSHOT_ID=${1:?Usage: ./c3g-cbioportal-promote.sh <snapshot id> [--yes]   (ids: ls <shared>/snapshots)}
+SNAPSHOT_ID=${1:?Usage: ./c3g-cbioportal-promote.sh <snapshot id> [--yes]   (ids: ls ~/cbioportal/snapshots)}
 YES=${2:-}                                                  # --yes = no question (refused when a study would be removed,
                                                             #         unless CBIO_ALLOW_REMOVE=true)
-SHARED=${SHARED:-/Path/to/YOUR/cbioportal_drop}             ## CHANGE HERE - ASK ## the data drop folder on this VM
+SHARED=${SHARED:-${HOME}/cbioportal}                        ## CHANGE HERE ## the data drop folder on this VM (inbound/ snapshots/)
 SHARED_LABEL=${SHARED_LABEL-z}                              # SELinux label: z (local disk) | empty = none (NFS)
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}  ## CHANGE HERE ## same tag as the host pod
 BUILD_CPUSET=${BUILD_CPUSET-6-7}                            ## CHANGE HERE ## the builder's cores (as in c3g-cbioportal-build.sh;
@@ -45,8 +45,8 @@ podman run \
 
 ### How to run: ###
 # (on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], after deploy/c3g-cbioportal-build.sh printed "Snapshot ready: .../snapshots/<id>")
-# SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <id>          # shows the change, asks y/N
-# SHARED=<shared> ./deploy/c3g-cbioportal-promote.sh <old id>      # rollback
+# ./deploy/c3g-cbioportal-promote.sh <id>          # shows the change, asks y/N
+# ./deploy/c3g-cbioportal-promote.sh <old id>      # rollback
 # cat <shared>/snapshots/CURRENT <shared>/snapshots/promote.log
 # Local laptop test:
 # SHARED=./shared SHARED_LABEL= BUILD_CPUSET= IMAGE=c3g_cbioportal_instance:dev ./deploy/c3g-cbioportal-promote.sh <id>

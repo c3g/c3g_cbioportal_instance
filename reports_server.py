@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ################################################################################
-### c3g_cbioportal_instance - report gatekeeper (PCGR / ORANGE reports, README "Reports")
+### c3g_cbioportal_instance - report gatekeeper (PCGR / ORANGE reports, README "Building")
 ### Serves /data/reports/<study_id>/<file>.html|.pdf at /reports/<study_id>/<file>,
 ### shown by cBioPortal as a "resource" tab in the patient view (iframe), one tab per report type.
 ###
