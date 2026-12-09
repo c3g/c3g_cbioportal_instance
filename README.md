@@ -35,7 +35,7 @@ One VM, one image, two podman pods: the **builder pod** imports and never serves
 ├── inbound/<cohort>/             one cBioPortal study (meta_study.txt, data_*.txt, ...)
 │   └── reports/                  its PCGR / ORANGE / IF staining reports
 ├── snapshots/<id>/  CURRENT      built databases; CURRENT = the one to serve
-└── opa/authz.rego  data.json     who sees which study
+└── opa/authz.rego  data.json     who sees which study (copied from c3g-opa-policies)
 ~/cbioportal-build/               build scratch (local disk)
 ~/cbioportal-volume/              the host pod's /data
 ```
@@ -48,22 +48,48 @@ One VM, one image, two podman pods: the **builder pod** imports and never serves
 
 ## Building
 
-First time on a new VM: do [Hosting](#hosting) steps 1–3, then Building, then Hosting steps 4–5.
+**Where each step runs:**
+- **Start** and **1–4**: on the VM, as the service user, in `~/c3g_cbioportal_instance`.
+- **0**: on the HPC (Narval / Cardinal), where the pipeline output is.
 
-### 0. The cohort is in `~/cbioportal/inbound/cohort-X/`
+**First time:** Start → 0 → 1 → 2, then [Hosting](#hosting), then 4. **Every new cohort after that:** 0 → 1 → 2 → 3 → 4.
 
-The study files go directly in the cohort folder, with the reports in `reports/` below it:
+### Start: on the empty VM (once)
+
+Clone this repo, pull the image (private: `podman login` first) and create the folders.
+
+```bash
+git clone https://github.com/c3g/c3g_cbioportal_instance.git ~/c3g_cbioportal_instance
+podman login ghcr.io                    # classic token with read:packages, authorized for the c3g org
+podman pull ghcr.io/c3g/c3g_cbioportal_instance:latest
+mkdir -p ~/cbioportal/{inbound,snapshots,opa} ~/cbioportal-build ~/cbioportal-volume
+```
+
+### 0. On the HPC (Narval / Cardinal): send the cohort to the VM
+
+Run this **on the HPC (Narval / Cardinal)**, from a clone of this repo there. `add.sh` collects the study folder and the reports, shows what it will do, asks, then sends everything to the VM in **one transfer**.
+
+- The VM's `~/cbioportal/inbound/` must exist already (Start).
+- ssh from the HPC to the VM must work (your key in the VM's `~/.ssh/authorized_keys`).
+
+```bash
+# on Narval / Cardinal, e.g. in your home: clone once
+git clone https://github.com/c3g/c3g_cbioportal_instance.git ~/c3g_cbioportal_instance
+cd ~/c3g_cbioportal_instance
+SHARED=almalinux@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh \
+  /path/to/your/cohort/cbioportal_study/ \
+  /path/to/your/cohort/report/
+```
+
+- The first folder is the pipeline's cBioPortal study folder (`meta_study.txt` inside). Its name becomes the cohort folder's name on the VM (`cohort-X` below).
+- After it, give one or more report folders (e.g. the oncoanalyser and PCGR output folders). They are searched recursively, so give them as the pipeline wrote them.
+
+On the VM, the cohort ends up as one folder:
 
 ```
 ~/cbioportal/inbound/cohort-X/
 ├── meta_study.txt, data_*.txt, case_lists/ ...
 └── reports/<SAMPLE_ID>.orange.pdf ...
-```
-
-To get it there in **one transfer**, run this on the HPC, from a clone of this repo. It collects the reports from the pipeline folders (searched recursively), shows what it will do, then asks:
-
-```bash
-SHARED=almalinux@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>
 ```
 
 Name each report `<SAMPLE_ID or PATIENT_ID><suffix>`. A `-T` on the ID may be present or missing, so `S1-T.orange.pdf` still goes to sample `S1`. Each type is optional.
@@ -75,10 +101,10 @@ Name each report `<SAMPLE_ID or PATIENT_ID><suffix>`. A `-T` on the ID may be pr
 | IF staining | `.if_staining.pdf` | IF staining |
 
 - Snapshots **hard-link** the reports in `inbound/`, so each file is stored once. To update a report, use `add.sh` or `rsync`, which write a new file. **Never `cp` over an existing report**: that would change the file a live snapshot points to.
-- **Update a cohort:** run `add.sh` again. **Remove a cohort:** `rm -r ~/cbioportal/inbound/cohort-X`. Then go to step 1.
+- **Update a cohort:** run `add.sh` again. **Remove a cohort:** on the VM, `rm -r ~/cbioportal/inbound/cohort-X`. Then go to step 1.
 - Start step 1 only after the transfer has finished.
 
-### 1. Check + build
+### 1. Back on the VM: check + build
 
 Shows `NEW` / `CHANGED` / `SAME` / `REMOVED` and each cohort's report counts, then asks before building. A build can take hours, so run it in `tmux`.
 
@@ -103,7 +129,7 @@ Shows what changes against `CURRENT`, asks, then writes `CURRENT`.
 
 ### 3. Go live
 
-The host switches at 06:00 and 18:00. To switch now:
+The first time, the host isn't running yet: go to [Hosting](#hosting) instead. After that, the host switches at 06:00 and 18:00. To switch now:
 
 ```bash
 podman exec c3g-cbioportal /app/entrypoint.sh sync-now
@@ -113,7 +139,7 @@ To roll back, promote the previous id.
 
 ### 4. Give access
 
-A new study is **hidden from everyone** until it is listed in `~/cbioportal/opa/data.json` ([Who can see what](#who-can-see-what)).
+A new study is **hidden from everyone** until it is listed in `data.json` in c3g-opa-policies and copied to the VM ([Who can see what](#who-can-see-what)).
 
 ### Incremental builds
 
@@ -142,45 +168,38 @@ The time for one cohort is ~1 min per sample.
 
 ## Hosting
 
-### 1. Repo and image
+On the VM, after Building Start (repo, image and folders are there).
+
+### 1. Secrets
 
 ```bash
-git clone https://github.com/c3g/c3g_cbioportal_instance.git ~/c3g_cbioportal_instance
-podman login ghcr.io                    # classic token with read:packages, authorized for the c3g org
-podman pull ghcr.io/c3g/c3g_cbioportal_instance:latest
-```
-
-### 2. Folders and secrets
-
-```bash
-mkdir -p ~/cbioportal/{inbound,snapshots,opa} ~/cbioportal-build ~/cbioportal-volume
 printf '%s' '<oidc_client_secret>' | podman secret create C3G_CBIOPORTAL_OIDC_CLIENT_SECRET -
 python3 -c 'import secrets; print(secrets.token_hex(16), end="")' | podman secret create C3G_CBIOPORTAL_CH_PASSWORD -
 ```
 
-### 3. OPA files
+### 2. OPA files (from c3g-opa-policies)
 
-Copy the two files, then edit `data.json` ([Who can see what](#who-can-see-what)).
+Clone c3g-opa-policies (private: needs access to the repo), then copy its two cBioPortal files to `~/cbioportal/opa/` ([Who can see what](#who-can-see-what)).
+
+```bash
+git clone https://github.com/c3g/c3g-opa-policies.git ~/c3g-opa-policies
+cp ~/c3g-opa-policies/c3g_cbioportal/authz.rego ~/c3g-opa-policies/c3g_cbioportal/data.json ~/cbioportal/opa/
+```
+
+### 3. Units
+
+The three unit files come from this repo (cloned in Building Start). Copy them, then fill in `<issuer_url>` and `<client_id>` in the portal unit.
 
 ```bash
 cd ~/c3g_cbioportal_instance
-cp opa/c3g_cbioportal/authz.rego opa/c3g_cbioportal/data.json ~/cbioportal/opa/
-nano ~/cbioportal/opa/data.json
-```
-
-### 4. Units
-
-Fill in `<issuer_url>` and `<client_id>` in the portal unit.
-
-```bash
 mkdir -p ~/.config/systemd/user
 cp deploy/c3g-cbioportal-pod.service deploy/c3g-cbioportal-opa.service deploy/c3g-cbioportal.service ~/.config/systemd/user/
 nano ~/.config/systemd/user/c3g-cbioportal.service
 ```
 
-### 5. Start
+### 4. Start
 
-`~/cbioportal/snapshots/CURRENT` must exist first ([Building](#building), steps 0–2).
+`~/cbioportal/snapshots/CURRENT` must exist first ([Building](#building), Start and steps 0–2).
 
 ```bash
 systemctl --user daemon-reload
@@ -189,7 +208,7 @@ systemctl --user enable --now c3g-cbioportal-pod.service    # pod -> OPA -> port
 podman logs -f c3g-cbioportal                               # ready at "All services up, serving snapshot <id>"
 ```
 
-### 6. Stop / restart
+### 5. Stop / restart
 
 ```bash
 systemctl --user stop c3g-cbioportal-pod.service            # whole host pod, ClickHouse stops last (up to 5 min)
@@ -204,12 +223,12 @@ systemctl --user start c3g-cbioportal-pod.service
 
 ## Who can see what
 
-Two files in `~/cbioportal/opa/`, read by the OPA container:
+Two files in `~/cbioportal/opa/`, read by the OPA container. Both are copies from **c3g-opa-policies** (`c3g_cbioportal/`, [Hosting](#hosting) step 2). Make access changes there, not on the VM.
 
-| File | What | Edit? |
-|---|---|---|
-| `authz.rego` | The rule: a study is visible to its listed groups and to the admin groups | No |
-| `data.json` | Which COmanage group sees which study | Yes |
+| File | What |
+|---|---|
+| `authz.rego` | The rule: a study is visible to its listed groups and to the admin groups |
+| `data.json` | Which COmanage group sees which study |
 
 ```json
 {
@@ -220,22 +239,31 @@ Two files in `~/cbioportal/opa/`, read by the OPA container:
 }
 ```
 
-After editing `data.json`, OPA reloads it by itself. To apply it now instead of at 06:00 / 18:00:
+`<cancer_study_identifier>` is the study id from the cohort's `meta_study.txt`. The check output (`study_id` column) and `entrypoint.sh studies` show it too.
 
 ```bash
+grep cancer_study_identifier ~/cbioportal/inbound/cohort-X/meta_study.txt
+#   cancer_study_identifier: cohort_x
+```
+
+**After a change in c3g-opa-policies**, on the VM: pull, copy, apply. OPA reloads the files by itself, and `sync-access` applies them now instead of at 06:00 / 18:00.
+
+```bash
+git -C ~/c3g-opa-policies pull
+cp ~/c3g-opa-policies/c3g_cbioportal/authz.rego ~/c3g-opa-policies/c3g_cbioportal/data.json ~/cbioportal/opa/
 podman exec c3g-cbioportal /app/entrypoint.sh sync-access
 ```
 
 | To... | Do |
 |---|---|
 | Let a person see a study | Add them to one of the study's COmanage groups (applies at their next login) |
-| Let a group see a study | Add the group to the study's line in `data.json`, then `sync-access` |
-| Hide a study from a group | Remove the group from the study's line in `data.json`, then `sync-access` |
+| Let a group see a study | Add the group to the study's line in `data.json` (c3g-opa-policies), then pull, copy, `sync-access` |
+| Hide a study from a group | Remove the group from the study's line, then pull, copy, `sync-access` |
 | Give C3G staff every study | Put their group in `admin_groups` |
 
 - **Fail closed.** A study missing from `data.json` is hidden from everyone. If OPA is down, every study is hidden.
 - Group names must match the token's `groups` claim exactly.
-- Coming next: `data.json` and `authz.rego` updated automatically from c3g-opa-policies, instead of copy-paste.
+- Coming next: OPA reads c3g-opa-policies directly (bundle), with no pull/copy step.
 
 <br/>
 
@@ -279,7 +307,7 @@ Extrapolated from builds on SD4H Cardinal (~20 samples per cohort). Not measured
 
 ## Commands
 
-Run every command on the VM as the service user, from `~/c3g_cbioportal_instance` (except `add.sh`, which can also run on the HPC). Settings are passed as environment variables in front of the command, e.g. `FULL=true ./deploy/c3g-cbioportal-check.sh`.
+**Where:** `add.sh` runs on the HPC (Narval / Cardinal). Every other command runs on the VM as the service user, from `~/c3g_cbioportal_instance`. Settings are passed as environment variables in front of the command, e.g. `FULL=true ./deploy/c3g-cbioportal-check.sh`.
 
 ### `deploy/c3g-cbioportal-add.sh`
 

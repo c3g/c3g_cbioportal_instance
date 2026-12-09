@@ -138,7 +138,7 @@ fi
 ### How to run: ###
 # (from the repo root; <study_folder> = the pipeline's cBioPortal study folder, <oncoanalyser_output> /
 #  <pcgr_output> = folders holding the reports anywhere below them)
-# SHARED=<user>@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>   # from the HPC
+# SHARED=<user>@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh <study_folder> <oncoanalyser_output> <pcgr_output>   # on the HPC (Narval / Cardinal)
 # ./deploy/c3g-cbioportal-add.sh <study_folder> <report_folder> ...    # on the VM (SHARED defaults to ~/cbioportal)
 # CHECK=true ./deploy/c3g-cbioportal-add.sh ...                        # + the check / build right after (on the VM, in tmux)
 # ./deploy/c3g-cbioportal-add.sh <study_folder>                        # study only, inbound/<folder>/reports/ left as it is

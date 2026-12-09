@@ -1,8 +1,8 @@
 # systemd user unit for the app's own OPA container, from the web-app-template (for-maintainers.md, "OPA").
 # One OPA per app, pinned release. It runs INSIDE the host pod (c3g-cbioportal-pod.service): the portal reaches it
 # at 127.0.0.1:8181 in the pod; the pod publishes it on the VM's 127.0.0.1:8181 only.
-# It holds the study -> group decisions: ~/cbioportal/opa/authz.rego + data.json (copied from this repo's
-# opa/c3g_cbioportal/, edited by hand for now; later kept in step with c3g-opa-policies). The c3g_cbioportal: prefix
+# It holds the study -> group decisions: ~/cbioportal/opa/authz.rego + data.json, copied from c3g-opa-policies
+# (c3g_cbioportal/; later read from there directly as a bundle). The c3g_cbioportal: prefix
 # loads data.json under data.c3g_cbioportal, as the policy expects. --watch reloads both files after an edit
 # (then: podman exec c3g-cbioportal /app/entrypoint.sh sync-access).
 # If it is down, c3g-cbioportal hides every study (fail closed) until it answers again.

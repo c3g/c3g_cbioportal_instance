@@ -1,7 +1,7 @@
 ################################################################################
 ### c3g_cbioportal_instance - study access policy (OPA, Rego v1)
-### The real copy lives in the private c3g-opa-policies repo, folder c3g_cbioportal/
-### This copy + data.json (placeholder groups only) are for local development.
+### The real files live in the private c3g-opa-policies repo, folder c3g_cbioportal/ (copied to the VM's
+### ~/cbioportal/opa/). This copy + data.json (placeholder groups only) are examples for `opa test` only.
 ### Load the PARENT folder, never this one: OPA puts data.json under the path of its
 ### folder (c3g_cbioportal/data.json -> data.c3g_cbioportal), same as a bundle built
 ### from the c3g-opa-policies repo root.
