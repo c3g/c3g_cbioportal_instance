@@ -13,12 +13,35 @@ The same image runs in **two roles, as two rootless podman pods on one VM**:
 
 Studies hold patient sequencing data: never deploy with login off, and never commit client names, sample identifiers or real access groups.
 
-## Documentation layout
+## README.md: the operator runbook
 
-- `README.md` — the operator runbook, for whoever runs the instance on a ready VM: How it works (diagram + 7 numbered steps), Building, Hosting, Who can see what, Resources, Commands (a manual: what each command does + a flags/defaults table). Keep that order and the copy-paste style (where each step runs, then the exact commands). The AI notice at the top stays.
-- `README.md`'s `_Last Modified:_` line is updated by a local (untracked) pre-commit hook; keep the line.
-- `overview.svg` is the source of `overview.png`; after editing it re-render with `rsvg-convert -z 1.5 -o overview.png overview.svg`. Its numbered badges match the README's "How it works" steps.
-- Script and unit headers carry a `### How to run: ###` block and `## CHANGE HERE ##` markers on per-site settings. When a flag, default or path changes, update the header, the README step and the README Commands table together.
+Its current shape was agreed over several review rounds. Change the content asked for; keep the shape, order and wording of everything else unless asked.
+
+**Reader and scope**
+
+- For whoever runs the instance, starting from an empty, ready VM: never document VM essentials (OS, podman, users, DNS). Assume nothing from an earlier or test VM exists: every clone, folder and file a step needs is created by an earlier step, starting with `git clone`.
+- Copy-paste first. Each step says where it runs (the VM, or the HPC (Narval / Cardinal), and from which folder), gives only the essentials in one or two lines, then the exact commands. Each setup action appears once (the repo is cloned in Building Start; later steps point back to it).
+- Commands use the scripts' default paths, so they need no extra settings. Inputs the operator supplies are placeholders (`/path/to/your/cohort/cbioportal_study/`, `<VM>`, `<id>`). Say where a placeholder's value comes from (e.g. `<cancer_study_identifier>` from `meta_study.txt`).
+- Short and plain: no intro summary, motivation, open questions or maintainer notes (those belong in this file).
+
+**Section order** (`##` sections separated by `<br/>`, `---`, `<br/>`)
+
+1. Title, `_Last Modified:_` line (updated by a local, untracked pre-commit hook: keep it), `**Authors:**`.
+2. The AI notice, verbatim and alone: `> ⚠️ AI-slop. This README and the code in this repo (entrypoint.sh, reports_server.py, Containerfile, run.sh, deploy/, the OPA policy) were written with an AI assistant (Claude, Anthropic).`
+3. **How it works**: `overview.png` and its source line, one sentence on the two pods, the 7 numbered steps (one or two lines each, matching the diagram's badges), then the "Layout on the VM" tree.
+4. **Building**: "Where each step runs" and the "First time / Every new cohort" order; `### Start` (once, empty VM: clone, `podman login`, pull, `mkdir`); `### 0.` on the HPC (`add.sh`: clone there, example with `/path/to/...` folders, the resulting folder tree, the report-naming table, update/remove notes); `### 1.` back on the VM (check + build in `tmux`, sample output as `#` comments); `### 2. Promote`; `### 3. Go live`; `### 4. Give access`; `### Incremental builds` (status table, when a full build runs, time per sample).
+5. **Hosting**: one line on what must exist already, then `### 1.`–`### 5.`: secrets, OPA files (cloned and copied from `c3g-opa-policies`, never from this repo's example), units, start, stop / restart.
+6. **Who can see what**: only the two files in `~/cbioportal/opa/` (`authz.rego`, `data.json`) copied from `c3g-opa-policies` (edit there, not on the VM): files table, example `data.json`, where `<cancer_study_identifier>` comes from, pull → copy → `sync-access`, a "To… / Do" table, fail-closed notes, one "Coming next" line.
+7. **Resources**: only the 1,000-samples / ~50-cohorts projection table with its notes, and image / repo size.
+8. **Commands**, last, as a manual: one `###` per command with what it does (two or three sentences), a usage line, then a `Flag / variable | Default | Meaning` table; then the `entrypoint.sh` subcommands, health / OPA checks, `systemctl` units and actions, and `### Local test`.
+9. **References** and the license line.
+
+**Style and upkeep**
+
+- Tables over prose for lists of flags, statuses, report types or actions. Bold only the key fact of a sentence.
+- Link to other sections (`[Hosting](#hosting)`) instead of repeating them.
+- `overview.svg` is the source of `overview.png`; re-render with `rsvg-convert -z 1.5 -o overview.png overview.svg`. Its numbered badges match "How it works".
+- Script and unit headers carry a `### How to run: ###` block and `## CHANGE HERE ##` markers on per-site settings. When a flag, default, path or step changes, update together: the header, the README step, the Commands table, and the diagram if a numbered step changes.
 
 ## Files
 
