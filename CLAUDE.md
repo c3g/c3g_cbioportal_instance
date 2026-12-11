@@ -67,6 +67,8 @@ Its current shape was agreed over several review rounds. Change the content aske
 ## Reports
 
 - One report type = one row of `config/report_types.tsv` (suffix ending `.html` or `.pdf`). Files are named `<SAMPLE_ID or PATIENT_ID><suffix>`, matched with or without the `ID_TAGS` tag (`-T`). Every type is optional per study.
+- **MoH naming:** `<P>-T<n>` is a tumour group (one tumour + normal; top-ups keep the number) and is the cBioPortal SAMPLE_ID; every tumour's DNA is `<P>-DT`, so oncoanalyser's ORANGE and Djerba files carry no group. `add.sh` renames `<P>-DT<suffix>` to the enclosing `<P>-T<n>/` folder (`GROUP_TAG`). Never link these through PATIENT_ID: one report would show on every tumour of the patient.
+- `add.sh` flattens reports into one folder: one name found twice is one file if identical (Djerba's copy in `results/`), else it stops.
 - `OPEN_BY_DEFAULT=true` is what gives a type its own patient-view tab in cBioPortal 7.1.2 (`PRIORITY` = tab order); `false` only lists it under "Files & Links".
 - Resource files (`data_resource_*.txt`) are written into a **staging copy** (symlinks to the study files); the study folder is never edited. A study that ships its own resource files is imported as is.
 - **PDF URLs end in `/view`.** cBioPortal's resource tab takes the text after the last `.` of the URL path as the file type and, for `pdf`, frames Google's Docs viewer instead of the URL — which cannot log in and must never receive patient reports. Re-check after every cBioPortal upgrade.

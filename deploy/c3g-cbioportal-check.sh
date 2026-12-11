@@ -2,7 +2,7 @@
 ################################################################################
 ### c3g_cbioportal_instance - check the drop folder, then build only what changed (README "Incremental builds")
 ### Run on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], AFTER a transfer into <shared>/inbound has finished.
-### A cohort = one folder of <shared>/inbound = one cBioPortal study (+ its PCGR / ORANGE / IF reports in its reports/ subfolder).
+### A cohort = one folder of <shared>/inbound = one cBioPortal study (+ its PCGR / ORANGE / IF / Djerba reports in its reports/ subfolder).
 ###   1. one-off container (same image, the builder's cores, 2 GB): fingerprints every cohort and compares it with
 ###      CURRENT (the snapshot being served) -> prints NEW / CHANGED / SAME / REMOVED, with the samples added /
 ###      removed and the files changed, and writes the plan: <SCRATCH_ROOT>/plans/<snapshot id>.json

@@ -1,5 +1,5 @@
 # c3g_cbioportal_instance
-_Last Modified:_ 2026-12-10
+_Last Modified:_ 2026-12-11
 
 **Authors:** Gerardo Zapata
 
@@ -33,7 +33,7 @@ One VM, one image, two podman pods: the **builder pod** imports and never serves
 ~/c3g_cbioportal_instance/        this repo; run every command from here
 ~/cbioportal/
 ├── inbound/<cohort>/             one cBioPortal study (meta_study.txt, data_*.txt, ...)
-│   └── reports/                  its PCGR / ORANGE / IF staining reports
+│   └── reports/                  its PCGR / ORANGE / IF staining / Djerba reports
 ├── snapshots/<id>/  CURRENT      built databases; CURRENT = the one to serve
 └── opa/authz.rego  data.json     who sees which study (copied from c3g-opa-policies)
 ~/cbioportal-build/               build scratch (local disk)
@@ -82,7 +82,9 @@ SHARED=almalinux@<VM>:cbioportal ./deploy/c3g-cbioportal-add.sh \
 ```
 
 - The first folder is the pipeline's cBioPortal study folder (`meta_study.txt` inside). Its name becomes the cohort folder's name on the VM (`cohort-X` below).
-- After it, give one or more report folders (e.g. the oncoanalyser and PCGR output folders). They are searched recursively, so give them as the pipeline wrote them.
+- After it, give one or more report folders (e.g. the oncoanalyser, PCGR and Djerba output folders). They are searched recursively, so give them as the pipeline wrote them.
+- A report named after the tumour DNA (`<P>-DT<suffix>`, as the MoH oncoanalyser and Djerba runs name them) is copied as `<P>-T<n><suffix>`, after the `<P>-T<n>/` group folder it sits in. Each tumour of a patient has its own group (= its SAMPLE_ID), so `<P>-T0/` and `<P>-T1/` reports stay apart.
+- A report found more than once with the same content (e.g. Djerba's copy in oncoanalyser's `results/`) is copied once. Two different reports with the same name make `add.sh` stop.
 
 On the VM, the cohort ends up as one folder:
 
@@ -99,6 +101,7 @@ Name each report `<SAMPLE_ID or PATIENT_ID><suffix>`. A `-T` on the ID may be pr
 | PCGR | `.pcgr_acmg.grch38.flexdb.html` | PCGR report |
 | ORANGE | `.orange.pdf` | ORANGE report |
 | IF staining | `.if_staining.pdf` | IF staining |
+| Djerba | `_report.research.pdf` | Djerba report |
 
 - Snapshots **hard-link** the reports in `inbound/`, so each file is stored once. To update a report, use `add.sh` or `rsync`, which write a new file. **Never `cp` over an existing report**: that would change the file a live snapshot points to.
 - **Update a cohort:** run `add.sh` again. **Remove a cohort:** on the VM, `rm -r ~/cbioportal/inbound/cohort-X`. Then go to step 1.
@@ -320,10 +323,11 @@ Copies one cohort into `inbound/<folder>/` in one rsync. That includes the study
 | Flag / variable | Default | Meaning |
 |---|---|---|
 | `<study_folder>` | | The pipeline's cBioPortal study folder (`meta_study.txt` inside) |
-| `<report_folder>` | | Searched recursively for report files. If none are given and the study has no `reports/`, the VM's `reports/` is left as it is |
+| `<report_folder>` | | Searched recursively for report files. If none are given and the study has no `reports/`, the VM's `reports/` is left as it is. Same name found twice: identical = one file, different = stop |
 | `--yes` | | No confirmation question |
 | `SHARED` | `~/cbioportal` | The drop folder: a local path, or `user@VM:cbioportal` (over ssh) |
 | `CHECK` | `false` | `true` = run the check right after (local `SHARED` only) |
+| `GROUP_TAG` | `-DT` | A report named `<P><GROUP_TAG><suffix>` under a `<P>-T<n>/` folder is copied as `<P>-T<n><suffix>`. Empty = no renaming |
 | `REPORT_TYPES` | `config/report_types.tsv` | The report types to look for |
 
 ### `deploy/c3g-cbioportal-check.sh`

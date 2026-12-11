@@ -2,9 +2,11 @@
 ################################################################################
 ### c3g_cbioportal_instance - put one cohort (study + its reports) into the drop folder in ONE transfer (README "Building")
 ###   - the study folder           -> <shared>/inbound/<folder>/            (a mirror: files not in the study folder go)
-###   - every report found under the given folders (PCGR, ORANGE, IF staining: config/report_types.tsv), searched
-###     recursively, so the pipeline output folders can be given as they are (e.g. <id>/orange/<id>.orange.pdf);
-###     a reports/ folder inside the study folder is searched too
+###   - every report found under the given folders (PCGR, ORANGE, IF staining, Djerba: config/report_types.tsv),
+###     searched recursively, so the pipeline output folders can be given as they are (e.g. <id>/orange/<id>.orange.pdf);
+###     a reports/ folder inside the study folder is searched too. <P>-DT<suffix> under a <P>-T<n>/ folder is copied as
+###     <P>-T<n><suffix>: MoH names every tumour of a patient <P>-DT, the group folder says which tumour (= SAMPLE_ID).
+###     One name found twice: same content = one file (e.g. Djerba's copy in results/), different content = it stops
 ###                                -> <shared>/inbound/<folder>/reports/    (flat; holds exactly those reports
 ###                                   afterwards, so reports of dropped samples go away)
 ### SHARED = the drop folder: a local path (on the VM) or user@host:path (rsync over ssh, e.g. straight from the HPC
@@ -18,6 +20,7 @@
 set -euo pipefail
 
 ## CHANGE HERE ##
+GROUP_TAG=${GROUP_TAG--DT}                                   ## CHANGE HERE ## <P><GROUP_TAG> under <P>-T<n>/ -> <P>-T<n>; "" = no renaming
 SHARED=${SHARED:-${HOME}/cbioportal}                         ## CHANGE HERE ## drop folder: /path (on the VM) or user@VM:cbioportal
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 REPORT_TYPES=${REPORT_TYPES:-${REPO}/config/report_types.tsv}   # same file as in the image
@@ -26,6 +29,14 @@ CHECK=${CHECK:-false}                                        # true = run deploy
 DIVIDER="=================================="; DIVIDER=$DIVIDER$DIVIDER
 SAFE_ID_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
 die() { echo -e "ERROR: $*" >&2; exit 1; }
+copy_name() {   # copy_name <absolute path> <suffix>: the file's name in reports/ (renamed to its <P>-T<n> group, if any)
+  local b id p g
+  b=$(basename "$1"); id=${b%"$2"}
+  if [ -z "${GROUP_TAG}" ] || [ "${id%"${GROUP_TAG}"}" == "${id}" ]; then echo "${b}"; return; fi
+  p=${id%"${GROUP_TAG}"}
+  g=$(dirname "$1" | tr '/' '\n' | awk -v p="${p}-T" 'index($0, p) == 1 && substr($0, length(p) + 1) ~ /^[0-9]+$/' | tail -1)
+  echo "${g:-${id}}$2"
+}
 usage() {
   echo "Usage: SHARED=<drop folder | user@VM:drop/folder> $0 [--yes] <study_folder> [<report_folder> ...]"
   echo "  <report_folder>: searched recursively for the report types of ${REPORT_TYPES}."
@@ -72,7 +83,7 @@ mkdir "${COHORT}"
 for entry in "${STUDY}"/*; do
   [ "$(basename "${entry}")" == "reports" ] || ln -s "${entry}" "${COHORT}/"
 done
-N_REPORTS=0; COUNTS=""; DUPS=""
+N_REPORTS=0; COUNTS=""; DUPS=""; RENAMED=0; UNGROUPED=""
 if [ ${#SEARCH[@]} -gt 0 ]; then
   mkdir "${COHORT}/reports"
   while IFS=$'\t' read -r suffix label; do
@@ -80,12 +91,17 @@ if [ ${#SEARCH[@]} -gt 0 ]; then
     while IFS= read -r -d '' f; do
       b=$(basename "${f}")
       case "${b}" in .*) continue ;; esac
-      if [ -L "${COHORT}/reports/${b}" ]; then
-        [ "${f}" -ef "${COHORT}/reports/${b}" ] || DUPS="${DUPS}  ${b}: ${f} and $(readlink "${COHORT}/reports/${b}")\n"
+      abs="$(cd "$(dirname "${f}")" && pwd)/${b}"
+      name=$(copy_name "${abs}" "${suffix}")
+      if [ -L "${COHORT}/reports/${name}" ]; then
+        prev=$(readlink "${COHORT}/reports/${name}")
+        [ "${abs}" -ef "${prev}" ] || cmp -s "${abs}" "${prev}" || DUPS="${DUPS}  ${name}: ${abs} and ${prev}\n"
         continue
       fi
-      ln -s "$(cd "$(dirname "${f}")" && pwd)/${b}" "${COHORT}/reports/${b}"
+      ln -s "${abs}" "${COHORT}/reports/${name}"
       n=$((n + 1))
+      if [ "${name}" != "${b}" ]; then RENAMED=$((RENAMED + 1))
+      elif [ -n "${GROUP_TAG}" ] && [ "${b%"${GROUP_TAG}${suffix}"}" != "${b}" ]; then UNGROUPED="${UNGROUPED}     ${abs}\n"; fi
     done < <(find -L "${SEARCH[@]}" -type f -name "*${suffix}" -print0 2>/dev/null)
     N_REPORTS=$((N_REPORTS + n))
     COUNTS="${COUNTS}${COUNTS:+, }${label} ${n}"
@@ -111,6 +127,11 @@ fi
 echo -e "\n ${DIVIDER} \n Study ${SID} (folder ${FOLDER}) -> ${SHARED}/inbound/ \n"
 echo "   inbound/${FOLDER}/           ${st_now}"
 echo "   inbound/${FOLDER}/reports/   ${rp_now}"
+[ "${RENAMED}" -eq 0 ] || echo "   ${RENAMED} report(s) renamed <P>${GROUP_TAG} -> <P>-T<n> (their group folder)"
+if [ -n "${UNGROUPED}" ]; then
+  echo "   WARNING: no <P>-T<n> folder above these, copied as named (linked only to a sample or patient of exactly that id):"
+  printf '%b' "${UNGROUPED}"
+fi
 echo "   Which sample each report is linked to (SAMPLE_ID / PATIENT_ID, with or without -T): shown by the check."
 echo
 if [ "${YES}" != "--yes" ]; then

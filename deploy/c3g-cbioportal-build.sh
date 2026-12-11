@@ -20,7 +20,7 @@
 ### <shared> layout (the data drop folder on this VM, seen by both pods), mounted ONCE at /shared so the reports can be
 ### hard-linked from inbound/ into the snapshot (no second copy; separate mounts would refuse the link):
 ###   inbound/<folder>/            one folder per cBioPortal study (cohort)  -> /shared/inbound   (never written)
-###   inbound/<folder>/reports/    its PCGR / ORANGE / IF reports (report_types.tsv)
+###   inbound/<folder>/reports/    its PCGR / ORANGE / IF / Djerba reports (report_types.tsv)
 ###   snapshots/<id>/              written by this script only               -> /shared/snapshots (host pod: read-only)
 ################################################################################
 set -euo pipefail
