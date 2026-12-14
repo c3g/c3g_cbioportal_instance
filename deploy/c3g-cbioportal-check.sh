@@ -3,7 +3,7 @@
 ### c3g_cbioportal_instance - check the drop folder, then build only what changed (README "Incremental builds")
 ### Run on the VM as the service user [genome on the shared webapp VM, almalinux on an SD4H quickhost VM], AFTER a transfer into <shared>/inbound has finished.
 ### A cohort = one folder of <shared>/inbound = one cBioPortal study (+ its PCGR / ORANGE / IF / Djerba reports in its reports/ subfolder).
-###   1. one-off container (same image, the builder's cores, 2 GB): fingerprints every cohort and compares it with
+###   1. one-off container (same image, the builder's CPU cap, 2 GB): fingerprints every cohort and compares it with
 ###      CURRENT (the snapshot being served) -> prints NEW / CHANGED / SAME / REMOVED, with the samples added /
 ###      removed and the files changed, and writes the plan: <SCRATCH_ROOT>/plans/<snapshot id>.json
 ###   2. asks y/N (a typed 'yes' when cohorts would be removed)
@@ -25,8 +25,9 @@ SHARED_LABEL=${SHARED_LABEL-z}                               # SELinux label: z 
 SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## as in c3g-cbioportal-build.sh (plans/ go here)
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}   ## CHANGE HERE ## same tag as the host pod
 BUILD_POD=${BUILD_POD:-c3g-cbioportal-build}
-BUILD_CPUSET=${BUILD_CPUSET-6-7}                             ## CHANGE HERE ## the builder's cores (as in c3g-cbioportal-build.sh;
-                                                             #   empty = no pinning, laptop test only)
+BUILD_CPUS=${BUILD_CPUS-3}                                   ## CHANGE HERE ## the builder's CPU cap (as in c3g-cbioportal-build.sh:
+                                                             #   ~90% of this VM's cores, rounded down; empty = laptop test only)
+BUILD_CPUSET=${BUILD_CPUSET-}                                # optional own cores (as in c3g-cbioportal-build.sh)
 CBIO_REPORTS_URL=${CBIO_REPORTS_URL:-https://cbioportal.c3g-app.sd4h.ca/reports}   # written into the snapshot
 FULL=${FULL:-false}                                          # true = full rebuild (empty DB, every cohort)
 CBIO_ALLOW_REMOVE=${CBIO_ALLOW_REMOVE:-false}
@@ -53,7 +54,8 @@ mkdir -p "${PLAN_DIR}"
 [ ! -e "${PLAN}" ] || { echo "ERROR: ${PLAN} already exists - use another SNAPSHOT_ID"; exit 1; }
 RO=":ro${SHARED_LABEL:+,${SHARED_LABEL}}"                    # :ro,z
 CPUSET_ARGS=()
-[ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS=(--cpuset-cpus "${BUILD_CPUSET}")
+[ -z "${BUILD_CPUS}" ] || CPUSET_ARGS+=(--cpus "${BUILD_CPUS}")
+[ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS+=(--cpuset-cpus "${BUILD_CPUSET}")
 
 echo -e "\n ${DIVIDER} \n Check ${SHARED}/inbound against CURRENT ($(cat "${SHARED}/snapshots/CURRENT" 2>/dev/null || echo none)) \n Image: ${IMAGE} \n\n"
 set +e
@@ -99,7 +101,7 @@ fi
 
 ## The build re-checks that the cohorts to import did not change since this check
 exec env SHARED="${SHARED}" SHARED_LABEL="${SHARED_LABEL}" SCRATCH_ROOT="${SCRATCH_ROOT}" IMAGE="${IMAGE}" \
-  BUILD_POD="${BUILD_POD}" BUILD_CPUSET="${BUILD_CPUSET}" CBIO_REPORTS_URL="${CBIO_REPORTS_URL}" \
+  BUILD_POD="${BUILD_POD}" BUILD_CPUS="${BUILD_CPUS}" BUILD_CPUSET="${BUILD_CPUSET}" CBIO_REPORTS_URL="${CBIO_REPORTS_URL}" \
   "$(dirname "$0")/c3g-cbioportal-build.sh" "${PLAN}"
 
 
@@ -113,5 +115,5 @@ exec env SHARED="${SHARED}" SHARED_LABEL="${SHARED_LABEL}" SCRATCH_ROOT="${SCRAT
 # ./deploy/c3g-cbioportal-promote.sh <id>    # put it live
 # ls ${SCRATCH_ROOT:-~/cbioportal-build}/plans/          # every plan + its check log
 # Local laptop test (podman machine):
-# SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \
+# SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUS= CHECK_CGROUPS=false SHARED_LABEL= \
 #   MEMORY=8g CBIO_REPORTS_URL=http://localhost:8090/reports ./deploy/c3g-cbioportal-check.sh

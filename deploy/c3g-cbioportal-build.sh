@@ -3,7 +3,7 @@
 ### c3g_cbioportal_instance - build a DB snapshot in the BUILDER POD (README "How it works")
 ### One VM, two pods: the host pod (c3g-cbioportal, always on) serves; this script makes the builder pod
 ### (c3g-cbioportal-build) for ONE build and removes it at the end. The builder is capped so it can never take
-### from the host: its own cores (BUILD_CPUSET), a hard memory limit (MEMORY, no swap), low CPU weight, and the
+### from the host: a CPU cap (BUILD_CPUS; own cores BUILD_CPUSET optional), a hard memory limit (MEMORY, no swap), low CPU weight, and the
 ### kernel kills it first if the VM runs out of memory (BUILD_OOM_SCORE_ADJ). Only one build at a time (the pod
 ### name is the lock).
 ### Normally started by deploy/c3g-cbioportal-check.sh, which compares the drop folder with CURRENT and writes the
@@ -34,10 +34,11 @@ SCRATCH_ROOT=${SCRATCH_ROOT:-${HOME}/cbioportal-build}       ## CHANGE HERE ## L
 IMAGE=${IMAGE:-ghcr.io/c3g/c3g_cbioportal_instance:latest}   ## CHANGE HERE ## same tag as the host pod
 ## Builder caps (README "Resources"): measured 1 core avg / 2.5 max, 2.7 GB real RAM for an 86-sample study
 BUILD_POD=${BUILD_POD:-c3g-cbioportal-build}
-BUILD_CPUSET=${BUILD_CPUSET-6-7}                             ## CHANGE HERE ## the builder's own cores (8 vCPU VM:
-                                                             #   host uses all, the builder only these).
-                                                             #   Empty = no pinning: laptop test ONLY (podman machine
-                                                             #   has no cpuset controller; with CHECK_CGROUPS=false)
+BUILD_CPUS=${BUILD_CPUS-3}                                   ## CHANGE HERE ## the builder's CPU cap (--cpus): ~90% of this
+                                                             #   VM's cores, rounded down (nproc 4 -> 3, 8 -> 7).
+                                                             #   Empty = no cap: laptop test ONLY (CHECK_CGROUPS=false)
+BUILD_CPUSET=${BUILD_CPUSET-}                                # optional: also pin the builder to these cores (e.g. 6-7);
+                                                             #   needs the cpuset controller delegated (admin)
 MEMORY=${MEMORY:-10g}                                        # hard cap, no swap: importer JVM (4 GB) + ClickHouse (4 GB) + slack
 BUILD_CPU_SHARES=${BUILD_CPU_SHARES:-128}                    # CPU weight (default 1024): the host wins on shared cores
 BUILD_OOM_SCORE_ADJ=${BUILD_OOM_SCORE_ADJ:-800}              # VM out of memory -> the build is killed, not the portal
@@ -86,10 +87,16 @@ if [ "${CHECK_CGROUPS}" == "true" ]; then
   fi
   [ -z "${BUILD_IO_WEIGHT}" ] || [[ " ${cg_controllers//[\[\]]/ } " == *" io "* ]] \
     || { echo "ERROR: BUILD_IO_WEIGHT is set but the io controller is not delegated"; exit 1; }
-  [ -n "${BUILD_CPUSET}" ] || { echo "ERROR: BUILD_CPUSET is empty (no core pinning) - laptop test only, with CHECK_CGROUPS=false"; exit 1; }
+  [ -n "${BUILD_CPUS}${BUILD_CPUSET}" ] || { echo "ERROR: BUILD_CPUS and BUILD_CPUSET are both empty (no CPU cap) - laptop test only, with CHECK_CGROUPS=false"; exit 1; }
   ncpu=$(podman info --format '{{.Host.CPUs}}')
-  max_core=$(echo "${BUILD_CPUSET}" | tr ',-' '\n\n' | sort -n | tail -1)
-  [ "${max_core}" -lt "${ncpu}" ] || { echo "ERROR: BUILD_CPUSET=${BUILD_CPUSET} but this VM has ${ncpu} CPUs (0-$((ncpu - 1)))"; exit 1; }
+  if [ -n "${BUILD_CPUS}" ]; then
+    awk -v c="${BUILD_CPUS}" -v n="${ncpu}" 'BEGIN { exit !(c > 0 && c <= n) }' \
+      || { echo "ERROR: BUILD_CPUS=${BUILD_CPUS} but this VM has ${ncpu} CPUs (use ~90%, rounded down: $(( ncpu * 9 / 10 > 0 ? ncpu * 9 / 10 : 1 )))"; exit 1; }
+  fi
+  if [ -n "${BUILD_CPUSET}" ]; then
+    max_core=$(echo "${BUILD_CPUSET}" | tr ',-' '\n\n' | sort -n | tail -1)
+    [ "${max_core}" -lt "${ncpu}" ] || { echo "ERROR: BUILD_CPUSET=${BUILD_CPUSET} but this VM has ${ncpu} CPUs (0-$((ncpu - 1)))"; exit 1; }
+  fi
 fi
 
 ## A new, empty scratch folder per build (the builder refuses a non-empty DB)
@@ -101,14 +108,15 @@ mkdir "${SCRATCH}"
 ## in between -> run the check again, which then plans a full rebuild)
 IMAGE_ID=$(podman image inspect --format '{{.Id}}' "${IMAGE}")
 
-echo -e "\n ${DIVIDER} \n Build snapshot ${SNAPSHOT_ID} from plan ${PLAN} \n Scratch: ${SCRATCH} \n Image:   ${IMAGE} \n Builder pod ${BUILD_POD}: cores ${BUILD_CPUSET:-all (no pinning)}, memory ${MEMORY}, cpu-shares ${BUILD_CPU_SHARES}, oom-score-adj ${BUILD_OOM_SCORE_ADJ} \n\n"
+echo -e "\n ${DIVIDER} \n Build snapshot ${SNAPSHOT_ID} from plan ${PLAN} \n Scratch: ${SCRATCH} \n Image:   ${IMAGE} \n Builder pod ${BUILD_POD}: cpus ${BUILD_CPUS:-no cap}, cores ${BUILD_CPUSET:-any}, memory ${MEMORY}, cpu-shares ${BUILD_CPU_SHARES}, oom-score-adj ${BUILD_OOM_SCORE_ADJ} \n\n"
 
 OPA_ARGS=()
 [ -z "${OPA_URL}" ] || OPA_ARGS=(-e OPA_URL="${OPA_URL}")
 IO_ARGS=()
 [ -z "${BUILD_IO_WEIGHT}" ] || IO_ARGS=(--blkio-weight "${BUILD_IO_WEIGHT}")
 CPUSET_ARGS=()
-[ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS=(--cpuset-cpus "${BUILD_CPUSET}")
+[ -z "${BUILD_CPUS}" ] || CPUSET_ARGS+=(--cpus "${BUILD_CPUS}")
+[ -z "${BUILD_CPUSET}" ] || CPUSET_ARGS+=(--cpuset-cpus "${BUILD_CPUSET}")
 RW="${SHARED_LABEL:+:${SHARED_LABEL}}"                       # :z
 
 ## The builder pod (removed on exit, also after Ctrl-C or a failure). pasta maps the VM's loopback to 169.254.1.2:
@@ -152,7 +160,7 @@ if [ "${rc}" -eq 0 ]; then
   cp "${SCRATCH}/build.log" "${SHARED}/snapshots/${SNAPSHOT_ID}/logs/build.log" 2>/dev/null || true
   echo -e "\n ${DIVIDER} \n Snapshot ready: ${SHARED}/snapshots/${SNAPSHOT_ID} \n Put it live: ./deploy/c3g-cbioportal-promote.sh ${SNAPSHOT_ID} (README 'Building') \n Scratch ${SCRATCH} can be removed. \n\n"
   if [ "${PROMOTE}" == "true" ]; then
-    SHARED="${SHARED}" IMAGE="${IMAGE}" BUILD_CPUSET="${BUILD_CPUSET}" "$(dirname "$0")/c3g-cbioportal-promote.sh" "${SNAPSHOT_ID}" || rc=$?
+    SHARED="${SHARED}" IMAGE="${IMAGE}" BUILD_CPUS="${BUILD_CPUS}" BUILD_CPUSET="${BUILD_CPUSET}" "$(dirname "$0")/c3g-cbioportal-promote.sh" "${SNAPSHOT_ID}" || rc=$?
   fi
 else
   [ "${rc}" -ne 137 ] || echo " Exit 137 = killed: most likely the ${MEMORY} memory cap (raise MEMORY, CH_MAX_MEMORY, CBIO_IMPORT_JAVA_OPTS together)."
@@ -171,5 +179,5 @@ exit "${rc}"
 # OPA_URL=http://169.254.1.2:8181 ./deploy/c3g-cbioportal-check.sh   # + OPA warnings during the build
 # podman pod ps; podman stats --no-stream                    # while it runs: the builder pod and its usage
 # Local laptop test (no login on the host; podman machine):
-# SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \
+# SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUS= CHECK_CGROUPS=false SHARED_LABEL= \
 #   MEMORY=8g CBIO_REPORTS_URL=http://localhost:8090/reports ./deploy/c3g-cbioportal-check.sh

@@ -62,7 +62,8 @@ Its current shape was agreed over several review rounds. Change the content aske
 - **Incremental builds** (`check` → plan → `build`): a cohort's fingerprint is the sha256 of every file of its study folder plus every report. The base is always `CURRENT`, never an unpromoted snapshot. `NEW`/`CHANGED` cohorts are (re-)imported **whole**; `SAME` are kept; `REMOVED` are removed. The build re-verifies the plan before importing and checks the database's study set equals the plan afterwards.
 - **What forces a full rebuild** (hours at ~1,000 samples — treat as a breaking change): any key of `plan_config()` changing (image id, cBioPortal version, report URL, report-types digest, data dir), **any byte of `config/report_types.tsv`** (comments included), or a change to how `study_files()` / `report_files()` hash.
 - **`config/clickhouse-config.xml` must keep `<remote_servers><default>`.** cBioPortal's remove-study uses `clusterAllReplicas('default', …)`; without it every re-import or removal fails, while full builds (which never delete) still pass.
-- **The builder is capped, the host is not.** Keep the builder's own cores, hard memory limit with no swap, low CPU weight, `oom-score-adj`, and the cgroup-v2 delegation check in `c3g-cbioportal-build.sh`: without delegated controllers the caps silently do nothing.
+- **The builder is capped, the host is not.** Keep the builder's CPU cap (`BUILD_CPUS`, `--cpus`), hard memory limit with no swap, low CPU weight, `oom-score-adj`, and the cgroup-v2 delegation check in `c3g-cbioportal-build.sh`: without delegated controllers the caps silently do nothing.
+- **`BUILD_CPUS` default = ~90% of the target VM's cores, rounded down** (`nproc` 4 → 3, 8 → 7, 16 → 14). Whenever the builder is changed or the VM's core count changes, set the literal default (`## CHANGE HERE ##`) in `check.sh`, `build.sh` and `promote.sh` and in the README Commands tables, together. Current target: a 4-vCPU VM → `3`. Own cores (`BUILD_CPUSET`) stay optional: they need the `cpuset` controller delegated by an admin (`/etc/systemd/system/user@.service.d/delegate.conf`).
 
 ## Reports
 
@@ -101,5 +102,5 @@ Its current shape was agreed over several review rounds. Change the content aske
 ## Before committing
 
 - `bash -n` on changed shell scripts, `python3 -m py_compile cohort_plan.py reports_server.py`, `opa test opa/ -v`.
-- End to end: README "Local test" (dev image, no login). On a macOS podman machine there is no cpuset controller, so it needs `BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL=`; ClickHouse "Cannot quickly remove directory" errors there are bind-mount noise. Public datahub tarballs may be unavailable: `study_es_0` from the `cbioportal/cbioportal:7.1.2` image works once its resource, gsva and gene-panel files are removed.
+- End to end: README "Local test" (dev image, no login). On a macOS podman machine it needs `BUILD_CPUS= CHECK_CGROUPS=false SHARED_LABEL=`; ClickHouse "Cannot quickly remove directory" errors there are bind-mount noise. Public datahub tarballs may be unavailable: `study_es_0` from the `cbioportal/cbioportal:7.1.2` image works once its resource, gsva and gene-panel files are removed.
 - Tracked files carry no personal paths, hostnames, client names or sample ids: use `/Path/to/YOUR/...`-style placeholders and env vars without personal defaults.

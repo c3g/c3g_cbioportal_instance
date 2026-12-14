@@ -1,5 +1,5 @@
 # c3g_cbioportal_instance
-_Last Modified:_ 2026-12-11
+_Last Modified:_ 2026-12-14
 
 **Authors:** Gerardo Zapata
 
@@ -292,7 +292,7 @@ Extrapolated from builds on SD4H Cardinal (~20 samples per cohort). Not measured
 | Snapshots if never deleted | ≈ **150–200 GB** over 200 builds, plus the same again in build scratch |
 | Host `/data` | 2 × one snapshot + MongoDB + logs ≈ 6 GB |
 
-- A full build (first build, image upgrade, `FULL=true`) takes the whole ~16–17 h, so plan image upgrades for a quiet period. The portal is not slowed down: the builder has its own cores.
+- A full build (first build, image upgrade, `FULL=true`) takes the whole ~16–17 h, so plan image upgrades for a quiet period. The portal is not slowed down: the builder is capped at ~90% of the VM's cores and yields to the portal (low CPU weight).
 - Keep `CURRENT` plus ~2 older snapshots for rollback, and delete each `~/cbioportal-build/build_<id>/` after a good build. Never deleting them would not fit a ~100 GB data disk.
 
 ### Image and repo
@@ -350,12 +350,13 @@ Compares every cohort in `inbound/` with `CURRENT`, prints the plan, asks, then 
 | `IMAGE` | `ghcr.io/c3g/c3g_cbioportal_instance:latest` | Same tag as the host pod |
 | `SNAPSHOT_ID` | `YYYYmmdd-HHMMSS` (now) | Id of the new snapshot |
 | `CBIO_REPORTS_URL` | `https://cbioportal.c3g-app.sd4h.ca/reports` | Report URL written into the snapshot |
-| `BUILD_CPUSET` | `6-7` | The builder's cores |
+| `BUILD_CPUS` | `3` | The builder's CPU cap: ~90% of the VM's cores, rounded down (`nproc` 4 → 3, 8 → 7) |
+| `BUILD_CPUSET` | (empty) | Optional: also pin the builder to these cores (e.g. `6-7`). Needs the `cpuset` controller delegated |
 | `SHARED_LABEL` | `z` | SELinux label of the drop folder. Empty on NFS |
 
 ### `deploy/c3g-cbioportal-build.sh`
 
-Builds one plan in the capped builder pod: its own cores, a hard memory cap, killed first if the VM runs short. Usually started by the check. Run it directly to build a plan you declined earlier, which is re-verified first. Only one build runs at a time. The result is `~/cbioportal/snapshots/<id>/`, with `READY` written last.
+Builds one plan in the capped builder pod: a CPU cap, a hard memory cap, killed first if the VM runs short. Usually started by the check. Run it directly to build a plan you declined earlier, which is re-verified first. Only one build runs at a time. The result is `~/cbioportal/snapshots/<id>/`, with `READY` written last.
 
 ```
 ./deploy/c3g-cbioportal-build.sh ~/cbioportal-build/plans/<id>.json
@@ -366,7 +367,8 @@ Builds one plan in the capped builder pod: its own cores, a hard memory cap, kil
 | `PROMOTE` | `false` | `true` = promote after a good build |
 | `OPA_URL` | (empty) | Warn about studies OPA does not list |
 | `MEMORY` | `10g` | Hard memory cap, no swap. Exit 137 = killed by it |
-| `BUILD_CPUSET` | `6-7` | The builder's cores (empty = no pinning, laptop only) |
+| `BUILD_CPUS` | `3` | CPU cap: ~90% of the VM's cores, rounded down (empty = no cap, laptop only) |
+| `BUILD_CPUSET` | (empty) | Optional own cores; needs the `cpuset` controller delegated |
 | `BUILD_CPU_SHARES` | `128` | CPU weight (the host has 1024) |
 | `BUILD_OOM_SCORE_ADJ` | `800` | Killed first if the VM runs out of memory |
 | `BUILD_IO_WEIGHT` | (empty) | Optional disk I/O weight (10–1000) |
@@ -387,7 +389,7 @@ Checks a snapshot (`READY`, same cBioPortal version) and shows the studies that 
 |---|---|---|
 | `<id>` | | Snapshot id (`ls ~/cbioportal/snapshots`) |
 | `--yes` | | No question. Refused when a study would be removed, unless `CBIO_ALLOW_REMOVE=true` |
-| `SHARED`, `IMAGE`, `BUILD_CPUSET`, `SHARED_LABEL`, `CBIO_ALLOW_REMOVE` | as in the check | |
+| `SHARED`, `IMAGE`, `BUILD_CPUS`, `BUILD_CPUSET`, `SHARED_LABEL`, `CBIO_ALLOW_REMOVE` | as in the check | |
 
 ### `podman exec c3g-cbioportal /app/entrypoint.sh <command>`
 
@@ -432,9 +434,9 @@ Every other portal setting (`-e VAR=...`) is listed with its default at the top 
 podman build -t c3g_cbioportal_instance:dev -f Containerfile .
 mkdir -p shared/{inbound,snapshots} scratch host
 SHARED=./shared ./deploy/c3g-cbioportal-add.sh <study_folder> <report_folder>
-SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUSET= CHECK_CGROUPS=false SHARED_LABEL= \
+SHARED=./shared SCRATCH_ROOT=./scratch IMAGE=c3g_cbioportal_instance:dev BUILD_CPUS= CHECK_CGROUPS=false SHARED_LABEL= \
   MEMORY=8g CBIO_REPORTS_URL=http://localhost:8090/reports ./deploy/c3g-cbioportal-check.sh
-SHARED=./shared SHARED_LABEL= BUILD_CPUSET= IMAGE=c3g_cbioportal_instance:dev ./deploy/c3g-cbioportal-promote.sh <id>
+SHARED=./shared SHARED_LABEL= BUILD_CPUS= IMAGE=c3g_cbioportal_instance:dev ./deploy/c3g-cbioportal-promote.sh <id>
 podman pod create --replace --name cbio-test -p 127.0.0.1:8080:8080 -p 127.0.0.1:8090:8090
 podman run -d --pod cbio-test --name cbio-test-portal --stop-timeout=300 -e CBIO_AUTH=false -e CBIO_DB_SNAPSHOT=current \
   -e CBIO_REPORTS_URL=http://localhost:8090/reports -e CBIO_PORTAL_ORIGIN=http://localhost:8080 \
