@@ -35,26 +35,21 @@
 ###                     gatekeeper last. On SIGTERM (podman stop) stops reports -> webapp -> session -> mongod -> ClickHouse.
 ###                     At each CBIO_SYNC_TIMES: snapshot check (follow CURRENT) + access sync + cache refresh.
 ###   promote <id> [--yes]  (builder side, deploy/c3g-cbioportal-promote.sh; /snapshots read-write) show what changes
-###                     against /snapshots/CURRENT (studies added / removed, groups), ask, then write CURRENT.
+###                     against /snapshots/CURRENT (studies added / removed / rebuilt, reports), ask, then write CURRENT.
 ###                     The host switches at its next sync time (or `sync-now`). Rollback = promote the old id.
 ###   snapshots         list the snapshots in /snapshots (READY, cBioPortal version, studies, CURRENT, active one)
 ###   sync-now          (podman exec) run the scheduled sync now: switch to CURRENT if it changed + access
 ###   studies           list the studies in the DB with their access groups (podman exec)
-###   users             CBIO_AUTHZ=cbioportal only: list who can log in and their groups (podman exec)
 ###   sync-access       re-apply the access now (podman exec; also runs at every CBIO_SYNC_TIMES)
 ###   healthcheck       exit 0 when every service answers (image HEALTHCHECK)
 ###
 ### Access:   authentication = cBioPortal's OIDC login (COmanage / CILogon), always.
-###           CBIO_AUTHZ=opa (default): the person's groups = the token's 'groups' claim (COmanage, jwt-roles-path).
-###             Studies: the app's OPA (c3g_cbioportal/authz, from c3g-opa-policies) says which groups see which study;
-###                      written into cancer_study.groups of the host's DB copy at start, after a snapshot switch,
-###                      at every CBIO_SYNC_TIMES and on sync-access. meta_study.txt 'groups:' is overwritten.
-###             A person sees a study when one of their token groups is in the study's groups (case-insensitive).
-###             Fail closed: a study OPA does not list, or every study when OPA is unreachable -> OPA_DENY_GROUP (hidden).
-###           CBIO_AUTHZ=cbioportal (OFF for now, kept): cBioPortal's own authorization (authorization=true).
-###             People:  /data/access/users.tsv on the host (email, name, groups) -> tables users + authorities in the
-###                      host's DB copy, at start / CBIO_SYNC_TIMES / sync-access. Not listed -> cannot log in.
-###             Studies: 'groups:' in meta_study.txt (pipeline, in the snapshot); must include CBIO_ADMIN_GROUP.
+###           People:  the person's groups = the token's 'groups' claim (COmanage, jwt-roles-path).
+###           Studies: the app's OPA (c3g_cbioportal/authz, from c3g-opa-policies) says which groups see which study;
+###                    written into cancer_study.groups of the host's DB copy at start, after a snapshot switch,
+###                    at every CBIO_SYNC_TIMES and on sync-access. A 'groups:' line in meta_study.txt is ignored.
+###           A person sees a study when one of their token groups is in the study's groups (case-insensitive).
+###           Fail closed: a study OPA does not list, or every study when OPA is unreachable -> OPA_DENY_GROUP (hidden).
 ###           Reports (reports_server.py, port CBIO_REPORTS_PORT): served only when cBioPortal itself answers 200
 ###           to /api/studies/<study_id> with the viewer's session cookie (= same per-study access as the portal).
 ###
@@ -84,18 +79,18 @@ OIDC_CLIENT_AUTH_METHOD=${OIDC_CLIENT_AUTH_METHOD:-client_secret_basic}
 OIDC_USERNAME_CLAIM=${OIDC_USERNAME_CLAIM:-email}
 OIDC_ROLES_PATH=${OIDC_ROLES_PATH:-groups}
 CBIO_FILTER_GROUPS_BY_APPNAME=${CBIO_FILTER_GROUPS_BY_APPNAME:-false}
-CBIO_AUTHZ=${CBIO_AUTHZ:-opa}                      # opa (token groups + OPA) | cbioportal (users file, OFF for now)
 CBIO_SYNC_TIMES=${CBIO_SYNC_TIMES:-06:00 18:00}    # host: local times (TZ) of the scheduled sync: snapshot check
                                                    # (CBIO_DB_SNAPSHOT=current) + access (OPA) + cache refresh
 CBIO_SYNC_SECS_OLD=${CBIO_SYNC_SECS:-}             # replaced by CBIO_SYNC_TIMES (an old unit still setting it gets a warning)
-## CBIO_AUTHZ=opa - README "Who can see what"
+## Study access (OPA) - README "Who can see what"
 OPA_URL_FROM_ENV=${OPA_URL:-}                      # build: OPA is only asked (warning only) when OPA_URL is passed
 OPA_URL=${OPA_URL:-http://127.0.0.1:8181}          # the app's own OPA container (same host pod = same localhost)
 OPA_POLICY_PATH=${OPA_POLICY_PATH:-c3g_cbioportal/authz}   # Rego package c3g_cbioportal.authz
 OPA_DENY_GROUP=${OPA_DENY_GROUP:-C3G_OPA_DENY}     # written to studies OPA does not allow - never create it in COmanage
-## CBIO_AUTHZ=cbioportal (OFF for now, code kept)
-CBIO_ADMIN_GROUP=${CBIO_ADMIN_GROUP:-C3G_ADMINS}   # cbioportal: on every study's 'groups:' line; admins carry it
-CBIO_ALWAYS_SHOW_STUDY_GROUP=${CBIO_ALWAYS_SHOW_STUDY_GROUP:-}
+## CBIO_AUTHZ was removed (OPA only); old units still pass -e CBIO_AUTHZ=opa, which is accepted
+if [ -n "${CBIO_AUTHZ:-}" ] && [ "${CBIO_AUTHZ}" != "opa" ]; then
+  echo "ERROR: CBIO_AUTHZ=${CBIO_AUTHZ} no longer exists: study access is OPA only (README 'Who can see what')" >&2; exit 1
+fi
 CBIO_FORWARD_HEADERS=${CBIO_FORWARD_HEADERS:-framework}   # trust nginx X-Forwarded-* (https redirects)
 CBIO_NCBI_BUILD=${CBIO_NCBI_BUILD:-38}
 CBIO_UCSC_BUILD=${CBIO_UCSC_BUILD:-hg38}
@@ -106,6 +101,17 @@ CBIO_RIGHT_LOGO=${CBIO_RIGHT_LOGO-c3g_logo.png}     # header logo (file in image
 ## object-fit) + welcome / contact text. Replaces cBioPortal's default MSK/TCGA text.
 CBIO_SKIN_BLURB_DEFAULT='<div style="text-align:center"><img src="images/c3g_logo_new_full_colour_EN_noBack.png" alt="Canadian Centre for Computational Genomics (C3G)" style="width:100%;max-width:650px;aspect-ratio:3.2;object-fit:cover"><p style="font-size:16px;margin-top:10px">This is the <a href="https://c3g.ca">C3G</a> cBioPortal instance.<br>Select from the options underneath your study of interest.<br>If you do not see your study, please contact C3G Services.</p></div>'
 CBIO_SKIN_BLURB=${CBIO_SKIN_BLURB:-${CBIO_SKIN_BLURB_DEFAULT}}
+## Login page (HTML, French then English). Spring reads .properties as ISO-8859-1: write accents as HTML entities.
+## skin.login.contact_html: after cBioPortal's fixed "You are not authorized to access this resource." (failed sign-in only)
+_LOGIN_ERR_FR='Vous n&rsquo;avez pas l&rsquo;autorisation d&rsquo;acc&eacute;der &agrave; cette ressource. Votre connexion n&rsquo;a pas &eacute;t&eacute; accept&eacute;e. Cela signifie g&eacute;n&eacute;ralement que votre compte n&rsquo;est pas encore membre actif du groupe cBioPortal du C3G, ou que la connexion a &eacute;t&eacute; faite avec une autre institution ou un autre compte que celui que vous avez enregistr&eacute;. R&eacute;essayez avec votre compte enregistr&eacute;, ou contactez votre personne-ressource au C3G en lui indiquant le compte utilis&eacute;.'
+_LOGIN_ERR_EN='Your sign-in was not accepted. This usually means your account is not yet an active member of the C3G cBioPortal group, or you signed in with a different institution or account than the one you registered with. Try again with your registered account, or contact your C3G representative and tell them which account you used.'
+CBIO_LOGIN_CONTACT_HTML_DEFAULT="<span lang=\"fr\" style=\"display:block;font-weight:normal;margin-top:14px\">${_LOGIN_ERR_FR}</span><span lang=\"en\" style=\"display:block;font-weight:normal;margin-top:18px;margin-bottom:10px\">${_LOGIN_ERR_EN}</span>"
+CBIO_LOGIN_CONTACT_HTML=${CBIO_LOGIN_CONTACT_HTML:-${CBIO_LOGIN_CONTACT_HTML_DEFAULT}}
+## skin.authorization_message: every login page (also after sign-out), under the full C3G logo
+_LOGIN_MSG_FR='L&rsquo;acc&egrave;s &agrave; ce portail est r&eacute;serv&eacute; aux personnes autoris&eacute;es par le C3G. Connectez-vous avec le compte institutionnel que vous avez enregistr&eacute; aupr&egrave;s du C3G. Pour demander l&rsquo;acc&egrave;s, contactez votre personne-ressource au C3G.'
+_LOGIN_MSG_EN='Access to this portal is limited to approved C3G collaborators. Sign in with the institutional account you registered with C3G. To request access, contact your C3G representative.'
+CBIO_AUTHORIZATION_MESSAGE_DEFAULT="<img src=\"/images/c3g_logo_new_full_colour_EN_noBack.png\" alt=\"Canadian Centre for Computational Genomics (C3G)\" style=\"display:block;margin:10px auto 20px;height:56px;aspect-ratio:4.3;object-fit:cover\"><span lang=\"fr\" style=\"display:block\">${_LOGIN_MSG_FR}</span><span lang=\"en\" style=\"display:block;margin-top:18px;margin-bottom:10px\">${_LOGIN_MSG_EN}</span>"
+CBIO_AUTHORIZATION_MESSAGE=${CBIO_AUTHORIZATION_MESSAGE:-${CBIO_AUTHORIZATION_MESSAGE_DEFAULT}}
 CBIO_JAVA_OPTS=${CBIO_JAVA_OPTS:--Xms2g -Xmx4g}
 CBIO_IMPORT_JAVA_OPTS=${CBIO_IMPORT_JAVA_OPTS:--Xms2G -Xmx8G}
 SESSION_JAVA_OPTS=${SESSION_JAVA_OPTS:--Xms256m -Xmx1g}
@@ -148,7 +154,6 @@ STUDIES=${CBIO_STUDIES_DIR:-/studies}              # build input: study folders 
 REPORTS=""                                         # host: the active snapshot's reports/ (set by check_snapshot)
 CONF=${DATA}/config
 LOGS=${DATA}/logs
-ACCESS_FILE=${CBIO_ACCESS_FILE:-${DATA}/access/users.tsv}   # host, CBIO_AUTHZ=cbioportal: who can log in + their groups
 PORTALINFO=${DATA}/portalinfo
 CH_BIN=/opt/clickhouse/clickhouse
 CH_CONFIG=/app/config/clickhouse-config.xml
@@ -192,7 +197,6 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 prepare_dirs() {   # prepare_dirs host|build
   mkdir -p "${CONF}/clickhouse" "${DATA}/clickhouse" "${LOGS}"
   [ "$1" != "host" ] || mkdir -p "${DATA}/mongo"
-  if [ "$1" == "host" ]; then mkdir -p "$(dirname "${ACCESS_FILE}")"; chmod 700 "$(dirname "${ACCESS_FILE}")"; fi
   chmod 700 "${CONF}"
   [ "$1" != "host" ] || mountpoint -q "${DATA}" 2>/dev/null \
     || echo "WARNING: ${DATA} is not a mounted volume - user sessions (MongoDB) are lost when the container is removed"
@@ -213,8 +217,8 @@ load_env() {
     ( umask 077; echo "X-API-KEY: $(python3 -c 'import secrets; print(secrets.token_hex(24))')" > "${CACHE_HEADER}" )
   fi
   CACHE_API_KEY=$(cut -d " " -f 2 "${CACHE_HEADER}")
-  ## Who decides study access: off (no login) | opa | cbioportal
-  if [ "${CBIO_AUTH}" == "false" ]; then AUTHZ=off; else AUTHZ=${CBIO_AUTHZ}; fi
+  ## Who decides study access: off (no login) | opa
+  if [ "${CBIO_AUTH}" == "false" ]; then AUTHZ=off; else AUTHZ=opa; fi
   ## read by clickhouse-users.xml / clickhouse-config.xml (from_env) and by migrate_db.py / metaImport.py
   export CLICKHOUSE_PASSWORD CH_HTTP_PORT CH_NATIVE_PORT CH_MAX_MEMORY
   export CH_PATH=${DATA}/clickhouse/ CH_TMP_PATH=${DATA}/clickhouse/tmp/
@@ -297,19 +301,9 @@ check_auth() {
       done
       [ -z "${missing}" ] || die "login is required (CBIO_AUTH=oauth2) but these are not set:${missing}
        See README 'Hosting'. For a local test without login ONLY: -e CBIO_AUTH=false"
-      case "${CBIO_AUTHZ}" in
-        opa)
-          [ -n "${OPA_URL}" ] && [ -n "${OPA_POLICY_PATH}" ] || die "CBIO_AUTHZ=opa needs OPA_URL and OPA_POLICY_PATH"
-          echo "Study access decided by OPA: ${OPA_URL} (${OPA_POLICY_PATH}) x token claim '${OIDC_ROLES_PATH}',"
-          echo "re-applied at start, after a snapshot switch, at ${CBIO_SYNC_TIMES} (+ sync-access). OPA down -> every study hidden"
-          ;;
-        cbioportal)
-          echo "Study access: cBioPortal's own authorization (users-file mode, normally OFF) - people from ${ACCESS_FILE},"
-          echo "study groups from meta_study.txt 'groups:' (admin group ${CBIO_ADMIN_GROUP}), re-applied at ${CBIO_SYNC_TIMES} (+ sync-access)"
-          [ -e "${ACCESS_FILE}" ] || echo "WARNING: ${ACCESS_FILE} does not exist - NOBODY can log in until it does (README 'Who can see what')"
-          ;;
-        *) die "CBIO_AUTHZ must be 'cbioportal' or 'opa' (got '${CBIO_AUTHZ}')" ;;
-      esac
+      [ -n "${OPA_URL}" ] && [ -n "${OPA_POLICY_PATH}" ] || die "study access needs OPA_URL and OPA_POLICY_PATH"
+      echo "Study access decided by OPA: ${OPA_URL} (${OPA_POLICY_PATH}) x token claim '${OIDC_ROLES_PATH}',"
+      echo "re-applied at start, after a snapshot switch, at ${CBIO_SYNC_TIMES} (+ sync-access). OPA down -> every study hidden"
       ;;
     false)
       echo -e "\n !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!"
@@ -397,6 +391,8 @@ server.forward-headers-strategy=${CBIO_FORWARD_HEADERS}
 skin.title=${CBIO_SKIN_TITLE}
 skin.right_logo=${CBIO_RIGHT_LOGO}
 skin.blurb=${CBIO_SKIN_BLURB}
+skin.login.contact_html=${CBIO_LOGIN_CONTACT_HTML}
+skin.authorization_message=${CBIO_AUTHORIZATION_MESSAGE}
 authenticate=${CBIO_AUTH}
 ### /api/cache: lets import / access sync refresh the running webapp (key in ${CACHE_HEADER})
 cache.endpoint.enabled=true
@@ -415,18 +411,14 @@ spring.security.oauth2.client.registration.cbio-idp.authorization-grant-type=aut
 spring.security.oauth2.client.registration.cbio-idp.client-authentication-method=${OIDC_CLIENT_AUTH_METHOD}
 spring.security.oauth2.client.registration.cbio-idp.scope=${OIDC_SCOPES}
 spring.security.oauth2.client.registration.cbio-idp.redirect-uri=${OIDC_REDIRECT_URI}
-### Study access: the user's groups (token claim, or users/authorities in cbioportal mode) vs cancer_study.groups
+### Study access: the token's groups claim vs cancer_study.groups (written from OPA)
 spring.security.oauth2.client.jwt-roles-path=${OIDC_ROLES_PATH}
 filter_groups_by_appname=${CBIO_FILTER_GROUPS_BY_APPNAME}
 EOF
-      ## cbioportal: the user's groups come from the users/authorities tables (by email), not from the token;
-      ## an email not in 'users' (or enabled=0) is refused at login (CustomOAuth2AuthorizationConfig)
-      [ "${AUTHZ}" != "cbioportal" ] || echo "authorization=true"
-      [ -z "${CBIO_ALWAYS_SHOW_STUDY_GROUP}" ] || echo "always_show_study_group=${CBIO_ALWAYS_SHOW_STUDY_GROUP}"
     fi
   ) > "${APP_PROPS}.tmp"
   mv "${APP_PROPS}.tmp" "${APP_PROPS}"
-  grep -E "^spring.datasource.url|^ncbi.build|^ucsc.build|^authenticate|issuer-uri|^spring.security.oauth2.client.jwt-roles-path|^authorization" "${APP_PROPS}" | tail -n 7
+  grep -E "^spring.datasource.url|^ncbi.build|^ucsc.build|^authenticate|issuer-uri|^spring.security.oauth2.client.jwt-roles-path" "${APP_PROPS}" | tail -n 6
 }
 
 ## Importer JAR with our application.properties inside (rebuilt only when the properties change)
@@ -533,7 +525,7 @@ start_reports() {   # report gatekeeper: serves the snapshot's reports/ after as
 
 
 ################################################################################
-### Access decisions (OPA) - CBIO_AUTHZ=opa (default)
+### Access decisions (OPA)
 ### OPA answers POST /v1/data/<OPA_POLICY_PATH>/study_access with {"result": {"<study_id>": ["<group>", ...]}}.
 ### Studies OPA does not list, and every study when OPA fails, get OPA_DENY_GROUP (= visible to nobody).
 
@@ -561,134 +553,9 @@ sys.exit(0 if g else 1)' "${tmp}" "$1" || rc=1
   return "${rc}"
 }
 
-## sync_access [verbose]: apply the access of the current mode (caller holds the sync lock)
-sync_access() {
-  case "${AUTHZ}" in
-    cbioportal) sync_users "$@" ;;
-    opa)        sync_opa "$@" ;;
-    *)          return 0 ;;
-  esac
-}
-
-################################################################################
-### Access - CBIO_AUTHZ=cbioportal (OFF for now, code kept): cBioPortal's own users / authorities tables
-### ACCESS_FILE (tab-separated, '#' comments, optional header):  email <TAB> name <TAB> group1;group2
-### -> users (email, name, enabled=1) + authorities (email, group) in the host's DB copy, swapped in atomically.
-### cBioPortal reads them at LOGIN (by the OIDC email): not listed -> login refused; changes apply at next login.
-### Missing file -> both tables emptied (nobody can log in). Invalid file -> nothing changed, error.
-
-## ch_swap_table <table> <tsv> <columns>: replace a table's rows with the tsv (new table + EXCHANGE)
-ch_swap_table() {
-  ch_client --database "${CH_DB}" --multiquery --query "DROP TABLE IF EXISTS $1_new; CREATE TABLE $1_new AS $1" || return 1
-  if [ -s "$2" ]; then
-    ch_client --database "${CH_DB}" --query "INSERT INTO $1_new ($3) FORMAT TabSeparated" < "$2" || return 1
-  fi
-  ch_client --database "${CH_DB}" --multiquery --query "EXCHANGE TABLES $1_new AND $1; DROP TABLE $1_new"
-}
-
-sync_users() {
-  local tmp rc=0
-  tmp=$(mktemp -d "${CONF}/.sync.XXXXXX")
-  if ! { ch_client --database "${CH_DB}" --query "SELECT lower(email), name, enabled FROM users FORMAT TabSeparated" > "${tmp}/db_users.tsv" \
-      && ch_client --database "${CH_DB}" --query "SELECT lower(email), authority FROM authorities FORMAT TabSeparated" > "${tmp}/db_auth.tsv" \
-      && ch_client --database "${CH_DB}" --query "SELECT ifNull(groups, '') FROM cancer_study FORMAT TabSeparated" > "${tmp}/study_groups.tsv"; }; then
-    echo "ERROR: could not read users / authorities / studies from ClickHouse - access not synced"; rm -rf "${tmp}"; return 1
-  fi
-
-  python3 -I - "${ACCESS_FILE}" "${tmp}" "${CBIO_ADMIN_GROUP}" > "${tmp}/plan.log" 2>&1 <<'PYEOF' || rc=$?
-import os, re, sys
-access_file, tmp, admin = sys.argv[1:4]
-EMAIL_RE = re.compile(r"^[^@\s;'\"\\]+@[^@\s;'\"\\]+\.[^@\s;'\"\\]+$")
-GROUP_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")              # cBioPortal splits study groups on ';'
-NAME_BAD = re.compile(r"[\t\r\n\\'\"]")
-
-def rows(path):
-    return {tuple(l.rstrip("\n").split("\t")) for l in open(path, encoding="utf-8") if l.strip()}
-
-users, auth, errors = {}, set(), []
-missing = not os.path.isfile(access_file)
-if not missing:
-    for n, line in enumerate(open(access_file, encoding="utf-8"), 1):
-        line = line.rstrip("\r\n")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        f = [x.strip() for x in line.split("\t")]
-        if n == 1 and f[0].lower() == "email":
-            continue                                          # header
-        if len(f) != 3:
-            errors.append(f"line {n}: needs 3 tab-separated columns (email, name, groups), found {len(f)}"); continue
-        email, name, groups = f[0].lower(), f[1], [g.strip() for g in f[2].split(";") if g.strip()]
-        if not EMAIL_RE.match(email):
-            errors.append(f"line {n}: '{f[0]}' is not an email address"); continue
-        if email in users:
-            errors.append(f"line {n}: {email} is listed twice"); continue
-        if not name or NAME_BAD.search(name):
-            errors.append(f"line {n}: name must be non-empty, without tabs, quotes or backslashes"); continue
-        bad = [g for g in groups if not GROUP_RE.match(g)]
-        if bad:
-            errors.append(f"line {n}: bad group name(s) {bad} (letters, digits, _ . : - only)"); continue
-        if not groups:
-            print(f"  WARNING line {n}: {email} has no group - can log in but sees no study")
-        users[email] = name
-        auth |= {(email, g) for g in groups}
-if errors:
-    print(f"ERROR: {access_file} not applied (access unchanged):")
-    print("\n".join("  " + e for e in errors))
-    sys.exit(2)
-
-## typo check: groups no study carries
-study_groups = {g.strip().upper() for l in open(os.path.join(tmp, "study_groups.tsv"), encoding="utf-8")
-                for g in l.strip().split(";") if g.strip()}
-unused = sorted({g for _, g in auth if g.upper() not in study_groups})
-if unused:
-    print(f"  NOTE: group(s) on no study in this snapshot: {', '.join(unused)}")
-if users and not any(g.upper() == admin.upper() for _, g in auth):
-    print(f"  NOTE: nobody has the admin group {admin}")
-
-want_u = {(e, n, "1") for e, n in users.items()}
-have_u, have_a = rows(os.path.join(tmp, "db_users.tsv")), rows(os.path.join(tmp, "db_auth.tsv"))
-if want_u != have_u or auth != have_a:
-    with open(os.path.join(tmp, "users.tsv"), "w", encoding="utf-8") as fh:
-        fh.writelines(f"{e}\t{n}\t1\n" for e, n in sorted(users.items()))
-    with open(os.path.join(tmp, "auth.tsv"), "w", encoding="utf-8") as fh:
-        fh.writelines(f"{e}\t{g}\n" for e, g in sorted(auth))
-    open(os.path.join(tmp, "apply"), "w").close()
-    old = {u[0] for u in have_u}
-    for e in sorted(set(users) - old):
-        print(f"  + {e}")
-    for e in sorted(old - set(users)):
-        print(f"  - {e}")
-    for e in sorted(set(users) & old):
-        a = sorted(g for x, g in auth if x == e)
-        b = sorted(g for x, g in have_a if x == e)
-        if a != b or (e, users[e], "1") not in have_u:
-            print(f"  ~ {e}: groups {';'.join(b) or '-'} -> {';'.join(a) or '-'}")
-print(f"{len(users)} user(s), {len(auth)} user-group link(s){'' if os.path.exists(os.path.join(tmp, 'apply')) else ' - no change'}")
-if missing:
-    print(f"FAIL CLOSED: {access_file} not found - nobody can log in until it exists")
-    sys.exit(3)
-PYEOF
-
-  { echo "### $(date '+%Y-%m-%d %H:%M:%S') ${ACCESS_FILE}"; cat "${tmp}/plan.log"; } >> "${LOGS}/access_sync.log"
-  if [ "${1:-}" == "verbose" ] || [ -e "${tmp}/apply" ] || [ "${rc}" -ne 0 ]; then
-    sed 's/^/ [access] /' "${tmp}/plan.log"
-  fi
-  if [ -e "${tmp}/apply" ] && { [ "${rc}" -eq 0 ] || [ "${rc}" -eq 3 ]; }; then
-    if ch_swap_table authorities "${tmp}/auth.tsv" "email, authority" && ch_swap_table users "${tmp}/users.tsv" "email, name, enabled"; then
-      echo " [access] applied (effective at each person's next login)"
-    else
-      echo "ERROR: ClickHouse update of users / authorities failed - see ${LOGS}/clickhouse-server.err.log"; rc=1
-    fi
-  fi
-  rm -rf "${tmp}"
-  [ "${rc}" -eq 0 ]
-}
-
-################################################################################
-### Access - CBIO_AUTHZ=opa (default)
-## sync_opa [verbose]: write OPA's decision into cancer_study.groups (caller holds the sync lock).
+## sync_access [verbose]: write OPA's decision into cancer_study.groups (caller holds the sync lock).
 ## Returns 1 when OPA failed (every study then hidden) or the update failed.
-sync_opa() {
+sync_access() {
   [ "${AUTHZ}" == "opa" ] || return 0
   local tmp opa_ok=1 rc=0
   tmp=$(mktemp -d "${CONF}/.sync.XXXXXX")
@@ -990,7 +857,7 @@ switch_snapshot() {
     t_up=$(date +%s)
     ACTIVE_ID=${id}; SNAP=${SNAPSHOTS}/${id}
     echo "ClickHouse back on ${id} after $(( t_up - t_down )) s"
-    ## access is not in a snapshot: re-apply OPA's groups (users.tsv in cbioportal mode) to the new copy (lock held)
+    ## access is not in a snapshot: re-apply OPA's groups to the new copy (lock held)
     sync_access verbose || echo "WARNING: access not fully applied to ${id} (see above) - retried at the next sync"
     touch "${STALE_FLAG}"                                   # refresh_webapp clears cBioPortal's cache
     stop_service "${REPORTS_PID}" "report server" 10
@@ -1069,7 +936,7 @@ studies = []
 for line in open(studies_tsv, encoding="utf-8"):
     f = line.rstrip("\n").split("\t")
     if len(f) >= 3:
-        studies.append({"study_id": f[0], "name": f[1], "import_date": f[2], "groups": f[3] if len(f) >= 4 else "",
+        studies.append({"study_id": f[0], "name": f[1], "import_date": f[2],
                         "folder": plan["cohorts"].get(f[0], {}).get("folder", "")})
 try:
     db = [json.loads(l) for l in open(dbinfo, encoding="utf-8") if l.strip()]
@@ -1090,10 +957,10 @@ PYEOF
   echo "Snapshot ready: ${final} ($(du -sh "${final}" | cut -f 1))"
 }
 
-## ch_studies_tsv: studies in the DB -> CONF/studies.tsv (id, name, import date, groups), DB info table -> CONF/db_info.json
+## ch_studies_tsv: studies in the DB -> CONF/studies.tsv (id, name, import date), DB info table -> CONF/db_info.json
 ch_studies_tsv() {
   ch_client --database "${CH_DB}" --query \
-    "SELECT cancer_study_identifier, name, import_date, ifNull(groups, '') FROM cancer_study ORDER BY cancer_study_identifier FORMAT TabSeparated" \
+    "SELECT cancer_study_identifier, name, import_date FROM cancer_study ORDER BY cancer_study_identifier FORMAT TabSeparated" \
     > "${CONF}/studies.tsv"
   ch_client --database "${CH_DB}" --query "SELECT * FROM info FORMAT JSONEachRow" > "${CONF}/db_info.json" 2>/dev/null || true
   cat "${CONF}/studies.tsv"
@@ -1161,10 +1028,7 @@ do_start() {
   local follow="pinned (CBIO_DB_SNAPSHOT=${CBIO_DB_SNAPSHOT})"
   [ "${FOLLOW_CURRENT}" -eq 0 ] || follow="follows ${POINTER}"
   local access_src="${AUTHZ}"
-  case "${AUTHZ}" in
-    opa)        access_src="OPA ${OPA_URL}" ;;
-    cbioportal) access_src="${ACCESS_FILE}" ;;
-  esac
+  [ "${AUTHZ}" != "opa" ] || access_src="OPA ${OPA_URL}"
   log "All services up, serving snapshot ${ACTIVE_ID} (${follow}). Logs: ${LOGS}/
  Scheduled sync at ${CBIO_SYNC_TIMES}: snapshot check + access (${access_src}) + cache. Now: sync-now / sync-access.
  New / updated studies: build in the builder pod, then promote (README 'Building')."
@@ -1211,25 +1075,14 @@ import_study() {
   log "Import ${study_dir}"
   cat "${study_dir}/meta_study.txt"; echo
 
-  ## Access: opa (default) = OPA's groups replace meta_study.txt 'groups:' on the host (checked here only with OPA_URL);
-  ## cbioportal mode = the study's groups come from meta_study.txt - set them in the pipeline, not by hand
-  local groups
-  groups=$(sed -n 's/^groups:[[:space:]]*//p' "${study_dir}/meta_study.txt" | tr -d '[:space:]')
-  if [ "${CBIO_AUTHZ}" == "opa" ]; then
-    if [ -n "${OPA_URL_FROM_ENV}" ]; then
-      if allowed=$(opa_has_study "${study_id}"); then
-        echo "OPA (${OPA_URL}): study ${study_id} visible to: ${allowed}"
-      else
-        echo "WARNING: OPA gives no group access to '${study_id}' (${allowed:-no rule}) - it will be HIDDEN on the host
-         until it is added to c3g_cbioportal/data.json in c3g-opa-policies"
-      fi
+  ## Access is OPA's, applied on the host; checked here (warning only) when OPA_URL is passed
+  if [ -n "${OPA_URL_FROM_ENV}" ]; then
+    if allowed=$(opa_has_study "${study_id}"); then
+      echo "OPA (${OPA_URL}): study ${study_id} visible to: ${allowed}"
+    else
+      echo "WARNING: OPA gives no group access to '${study_id}' (${allowed:-no rule}) - it will be HIDDEN on the host
+       until it is added to c3g_cbioportal/data.json in c3g-opa-policies"
     fi
-  else
-    [ -n "${groups}" ] || die "meta_study.txt of ${study} has no 'groups:' line - nobody could see the study.
-       Set it in the pipeline (e.g. 'groups: <PROJECT>;${CBIO_ADMIN_GROUP}') and re-run it."
-    [[ ";${groups^^};" == *";${CBIO_ADMIN_GROUP^^};"* ]] \
-      || echo "WARNING: ${CBIO_ADMIN_GROUP} is not in groups '${groups}' - admins will not see ${study_id} (fix in the pipeline)"
-    echo "Study ${study_id} visible to groups: ${groups}"
   fi
 
   ## Offline validation: dump gene/cancer-type info from the DB instead of -u <url>
@@ -1478,7 +1331,7 @@ PYEOF
 }
 
 ## promote <id> [--yes]: builder side - make <id> the snapshot the host serves (SNAPSHOTS/CURRENT).
-## Shows the change against CURRENT (studies added / removed, groups changed), asks, then writes CURRENT atomically.
+## Shows the change against CURRENT (studies added / removed / rebuilt, reports), asks, then writes CURRENT atomically.
 ## Removing a study needs a typed 'yes' (or CBIO_ALLOW_REMOVE=true with --yes).
 do_promote() {
   local id=${1:-} yes=${2:-} msg cur rc=0 ans tmp
@@ -1495,16 +1348,13 @@ do_promote() {
   fi
 
   echo
-  python3 -I - "${SNAPSHOTS}" "${cur}" "${id}" "${CBIO_ADMIN_GROUP}" "${CBIO_AUTHZ}" "${COHORT_PLAN}" \
-      "${CBIO_REPORT_TYPES}" <<'PYEOF' || rc=$?
+  python3 -I - "${SNAPSHOTS}" "${cur}" "${id}" "${COHORT_PLAN}" "${CBIO_REPORT_TYPES}" <<'PYEOF' || rc=$?
 import json, os, sys
-root, cur, new, admin, authz, cohort_plan_py, types_file = sys.argv[1:8]
+root, cur, new, cohort_plan_py, types_file = sys.argv[1:6]
 sys.path.insert(0, os.path.dirname(cohort_plan_py))
 import cohort_plan
 TYPES = cohort_plan.load_report_types(types_file)
-if authz == "opa":
-    print("  (groups = meta_study.txt 'groups:' as built. With CBIO_AUTHZ=opa the host replaces them with OPA's")
-    print("   decision at every sync: a study missing from c3g_cbioportal/data.json is HIDDEN on the host)\n")
+print("  (who sees each study is decided by OPA on the host: a study missing from c3g_cbioportal/data.json is HIDDEN)\n")
 
 def load(sid):
     if not sid:
@@ -1525,24 +1375,18 @@ def reports(sid, study):
 
 old, nxt = load(cur), load(new)
 removed = sorted(set(old) - set(nxt))
-print(f"  {'study_id':<32} {'change':<10} {'groups':<40} reports")
+print(f"  {'study_id':<32} {'change':<10} reports")
 for sid in sorted(set(old) | set(nxt)):
     o, n = old.get(sid), nxt.get(sid)
     if n is None:
-        print(f"  {sid:<32} {'REMOVED':<10} {o.get('groups', '?') or '?':<40} -")
-        continue
-    g_new = n.get("groups", "?") or "?"            # snapshots built before groups were recorded show '?'
-    if o is None:
-        change, groups = "ADDED", g_new
-    elif "groups" in o and "groups" in n and o["groups"] != n["groups"]:   # older snapshots did not record groups
-        change, groups = "groups", f"{o.get('groups', '?') or '?'} -> {g_new}"
+        change = "REMOVED"
+    elif o is None:
+        change = "ADDED"
     elif o.get("import_date") != n.get("import_date"):
-        change, groups = "rebuilt", g_new
+        change = "rebuilt"
     else:
-        change, groups = "same", g_new
-    print(f"  {sid:<32} {change:<10} {groups:<40} {reports(new, sid)}")
-    if authz != "opa" and g_new != "?" and admin.upper() not in [g.strip().upper() for g in g_new.split(";")]:
-        print(f"      WARNING: {admin} is not in the groups of {sid} - admins will not see it")
+        change = "same"
+    print(f"  {sid:<32} {change:<10} {'-' if n is None else reports(new, sid)}")
 print(f"\n  {len(old)} -> {len(nxt)} studies ({len(set(nxt) - set(old))} added, {len(removed)} removed)")
 if removed:
     print(f"\n  !!! {len(removed)} study(ies) would DISAPPEAR from the portal: {', '.join(removed)}")
@@ -1604,16 +1448,10 @@ do_sync_access() {
   exec 9> "${SYNC_LOCK}"
   flock -w 600 9 || die "another import or access sync is still running - try again later"
   local rc=0
-  if [ "${AUTHZ}" == "opa" ]; then
-    log "Sync study access from OPA (${OPA_URL}, ${OPA_POLICY_PATH})"
-    sync_access verbose || rc=1
-    report_refresh
-    do_studies
-  else
-    log "Sync who can log in from ${ACCESS_FILE}"
-    sync_access verbose || rc=1
-    do_users
-  fi
+  log "Sync study access from OPA (${OPA_URL}, ${OPA_POLICY_PATH})"
+  sync_access verbose || rc=1
+  report_refresh
+  do_studies
   exit "${rc}"
 }
 
@@ -1625,21 +1463,6 @@ do_studies() {
   log "Studies in the portal (${note})"
   ch_client --database "${CH_DB}" --query \
     "SELECT cancer_study_identifier AS study_id, name, groups, import_date FROM cancer_study ORDER BY cancer_study_identifier FORMAT PrettyCompactMonoBlock"
-}
-
-do_users() {   # cbioportal mode: who can log in (users table) and their groups (authorities)
-  load_env
-  if [ "${AUTHZ}" != "cbioportal" ]; then
-    echo "CBIO_AUTHZ=${AUTHZ}: cBioPortal's users table is not used. Who can log in = COmanage; a person's groups"
-    echo "come from their token ('${OIDC_ROLES_PATH}' claim). Which groups see which study: /app/entrypoint.sh studies"
-    exit 0
-  fi
-  write_client_config
-  log "People who can log in (from ${ACCESS_FILE}; changes apply at their next login)"
-  ch_client --database "${CH_DB}" --query \
-    "SELECT u.email AS email, u.name AS name, arrayStringConcat(arraySort(arrayFilter(x -> x != '', groupArray(a.authority))), ';') AS groups
-     FROM users AS u LEFT JOIN authorities AS a ON lower(a.email) = lower(u.email)
-     GROUP BY u.email, u.name ORDER BY u.email FORMAT PrettyCompactMonoBlock"
 }
 
 do_healthcheck() {
@@ -1662,12 +1485,11 @@ case "${CMD}" in
   promote)     do_promote "${2:-}" "${3:-}" ;;
   sync-now)    do_sync_now ;;
   studies)     do_studies ;;
-  users)       do_users ;;
   sync-access) do_sync_access ;;
   healthcheck) do_healthcheck ;;
   import)      die "the portal no longer imports: studies go into a snapshot made by the builder pod
        (deploy/c3g-cbioportal-check.sh -> /app/entrypoint.sh check + build <plan>), README 'Building'" ;;
-  *)           echo "Usage: /app/entrypoint.sh {check [/plan/plan.json]|build /plan.json|promote <id> [--yes]|start|snapshots|studies|users|sync-now|sync-access|healthcheck}"; exit 1 ;;
+  *)           echo "Usage: /app/entrypoint.sh {check [/plan/plan.json]|build /plan.json|promote <id> [--yes]|start|snapshots|studies|sync-now|sync-access|healthcheck}"; exit 1 ;;
 esac
 
 

@@ -83,7 +83,7 @@ Its current shape was agreed over several review rounds. Change the content aske
 - **`data.json` has no outer app key** (`{"admin_groups": [...], "study_groups": {...}}`): OPA nests data under its folder name, so load it with the `c3g_cbioportal:` path prefix (as the OPA unit does) or from the parent folder. Run `opa test opa/ -v` from the repo root, never from the policy folder.
 - `c3g-opa-policies` is **private**: never quote its real group names or rules in this repo.
 - **Debugging login:** cBioPortal's "You are not authorized to access this resource" right after login is an OIDC login failure, not study access — read `error=` on the callback URL (browser HAR; Spring doesn't log it), e.g. CILogon `access_denied` when the identity isn't linked to an Active CO Person. A missing `groups` claim does not fail login; the person just sees no studies.
-- `CBIO_AUTHZ=cbioportal` (cBioPortal's own users table, `/data/access/users.tsv`) is dormant: keep it working, off by default.
+- **OPA is the only access path.** The old mode (cBioPortal's own users table from `users.tsv` + the `groups:` line in `meta_study.txt`) was removed; don't bring it back. `CBIO_AUTHZ` is gone too: `entrypoint.sh` still accepts `CBIO_AUTHZ=opa` (the VM's cloud-init copy of the unit passes it) and refuses any other value.
 
 ## Deployment, and deviations from web-app-template
 

@@ -64,7 +64,8 @@ COPY --from=session /app.war /app/session-service.war
 #    + the report types (PCGR, ORANGE, ...: one patient-view tab each, README "Building")
 COPY config/clickhouse-config.xml config/clickhouse-users.xml config/report_types.tsv /app/config/
 
-# 5. C3G logos (set by entrypoint.sh): full logo centred on the home page (skin.blurb -> images/c3g_logo_new_full_colour_EN_noBack.png),
+# 5. C3G logos (set by entrypoint.sh): full logo centred on the home page (skin.blurb) and the login page (skin.authorization_message)
+#    -> images/c3g_logo_new_full_colour_EN_noBack.png,
 #    emblem in the header (skin.right_logo -> images/c3g_logo.png), moved LEFT of the login button by one CSS rule appended
 #    to cBioPortal's reactapp/styles.css (#rightHeaderContent is a flex row: login button, then the logo; no skin setting for this)
 COPY c3g_logo.png c3g_logo_new_full_colour_EN_noBack.png /app/

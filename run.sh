@@ -68,7 +68,6 @@ podman run \
   --secret C3G_CBIOPORTAL_CH_PASSWORD,type=env,target=CLICKHOUSE_PASSWORD \
   -e OIDC_ISSUER="${OIDC_ISSUER}" \
   -e OIDC_CLIENT_ID="${OIDC_CLIENT_ID}" \
-  -e CBIO_AUTHZ=opa \
   -e OPA_URL="http://127.0.0.1:8181" \
   --label io.containers.autoupdate=registry \
   "${IMAGE}"
